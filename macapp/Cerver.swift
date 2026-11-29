@@ -3770,52 +3770,58 @@ struct ConnectorsPage: View {
 				Card {
 					ForEach(Array(a.signedIn.enumerated()), id: \.element.id) { i, app in
 						if i > 0 { Divider().padding(.leading, 16) }
-						HStack(spacing: 12) {
-							Image(systemName: app.access == "look" ? "eye" : "bolt.horizontal").frame(width: 22).foregroundStyle(.secondary)
-							VStack(alignment: .leading, spacing: 2) {
-								Text(app.name).font(.system(size: 14))
-								Text(app.ended ? "Access ended. Reconnect it from \(app.name), or remove it."
-									: accessText(app.access) + " · " + agoText(parseISO(app.last_used_at)))
-									.font(.system(size: 11.5)).foregroundStyle(app.ended ? .red : app.access == "full" ? .orange : .secondary)
-								Text(computesText(app.computes, a.pool) + " · " + endsText(app))
-									.font(.system(size: 11.5, weight: .medium)).foregroundStyle(app.ended ? .red : .primary.opacity(0.75))
-							}
-							Spacer()
-							if a.busy == app.id { ProgressView().controlSize(.small) }
-							Picker("", selection: Binding(
-								get: { app.access },
-								set: { v in if v != app.access { Task { await a.setAccess(app, v) } } }
-							)) {
-								Text("Can run work").tag("run")
-								Text("Look only").tag("look")
-								if app.access == "full" { Text("Full access").tag("full") }
-							}
-							.labelsHidden().frame(width: 140).disabled(a.busy != nil || app.ended)
-							Menu(computesText(app.computes, a.pool)) {
-								Button { Task { await a.setComputes(app, nil) } } label: {
-									if app.computes == nil { Label("All computers", systemImage: "checkmark") } else { Text("All computers") }
+						VStack(alignment: .leading, spacing: 10) {
+							HStack(alignment: .firstTextBaseline, spacing: 10) {
+								Image(systemName: app.access == "look" ? "eye" : "bolt.horizontal").frame(width: 22).foregroundStyle(.secondary)
+								VStack(alignment: .leading, spacing: 3) {
+									Text(app.name).font(.system(size: 14, weight: .medium)).lineLimit(1)
+									Text(app.ended
+										? "Access ended " + endsText(app).replacingOccurrences(of: "ended ", with: "at ") + ". Give it more time below, or remove it."
+										: computesText(app.computes, a.pool) + " · " + endsText(app) + " · " + agoText(parseISO(app.last_used_at)))
+										.font(.system(size: 12)).foregroundStyle(app.ended ? .red : .secondary)
+										.fixedSize(horizontal: false, vertical: true)
 								}
-								Divider()
-								ForEach(a.pool + [PoolPick(id: "cloud", name: "Cloud computers")]) { p in
-									let on = app.computes?.contains(p.id) ?? false
-									Button {
-										var cur = app.computes ?? []
-										if on { cur.removeAll { $0 == p.id } } else { cur.append(p.id) }
-										Task { await a.setComputes(app, cur.isEmpty ? nil : cur) }
-									} label: {
-										if on { Label(p.name + " only", systemImage: "checkmark") } else { Text(p.name) }
+								Spacer(minLength: 12)
+								if a.busy == app.id { ProgressView().controlSize(.small) }
+								Button(app.ended ? "Remove" : "Disconnect") { Task { await a.disconnect(app) } }.disabled(a.busy != nil)
+							}
+							HStack(spacing: 10) {
+								Picker("", selection: Binding(
+									get: { app.access },
+									set: { v in if v != app.access { Task { await a.setAccess(app, v) } } }
+								)) {
+									Text("Can run work").tag("run")
+									Text("Look only").tag("look")
+									if app.access == "full" { Text("Full access").tag("full") }
+								}
+								.labelsHidden().fixedSize().disabled(a.busy != nil || app.ended)
+								Menu(computesText(app.computes, a.pool)) {
+									Button { Task { await a.setComputes(app, nil) } } label: {
+										if app.computes == nil { Label("All computers", systemImage: "checkmark") } else { Text("All computers") }
+									}
+									Divider()
+									ForEach(a.pool + [PoolPick(id: "cloud", name: "Cloud computers")]) { p in
+										let on = app.computes?.contains(p.id) ?? false
+										Button {
+											var cur = app.computes ?? []
+											if on { cur.removeAll { $0 == p.id } } else { cur.append(p.id) }
+											Task { await a.setComputes(app, cur.isEmpty ? nil : cur) }
+										} label: {
+											if on { Label(p.name, systemImage: "checkmark") } else { Text(p.name) }
+										}
 									}
 								}
+								.fixedSize().disabled(a.busy != nil || app.ended)
+								Menu(app.expires_at == nil ? "Until I remove it" : (app.ended ? "Give it more time" : "Ends " + endsText(app).replacingOccurrences(of: "ends ", with: ""))) {
+									Button("Until I remove it") { Task { await a.setExpiry(app, 0) } }
+									Button("1 hour from now") { Task { await a.setExpiry(app, 3600) } }
+									Button("1 day from now") { Task { await a.setExpiry(app, 86400) } }
+									Button("30 days from now") { Task { await a.setExpiry(app, 2592000) } }
+								}
+								.fixedSize().disabled(a.busy != nil)
+								Spacer()
 							}
-							.frame(width: 150).disabled(a.busy != nil || app.ended)
-							Menu(app.expires_at == nil ? "Until removed" : (app.ended ? "Ended" : "Time limit")) {
-								Button("Until I remove it") { Task { await a.setExpiry(app, 0) } }
-								Button("1 hour from now") { Task { await a.setExpiry(app, 3600) } }
-								Button("1 day from now") { Task { await a.setExpiry(app, 86400) } }
-								Button("30 days from now") { Task { await a.setExpiry(app, 2592000) } }
-							}
-							.frame(width: 120).disabled(a.busy != nil)
-							Button(app.ended ? "Remove" : "Disconnect") { Task { await a.disconnect(app) } }.disabled(a.busy != nil)
+							.padding(.leading, 32)
 						}
 						.padding(.horizontal, 16).padding(.vertical, 12)
 					}
