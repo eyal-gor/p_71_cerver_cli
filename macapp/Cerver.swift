@@ -1022,51 +1022,13 @@ struct MainWindow: View {
 
 			List(selection: $page) {
 				Section("Cerver Compute") {
-					HStack(spacing: 4) {
-						Label(m.poolTitle, systemImage: "server.rack").lineLimit(1)
-						Spacer()
-						// Fold the computers away; the button shows when the pointer is on the row.
-						Button { withAnimation(.easeInOut(duration: 0.15)) { poolFolded.toggle() } } label: {
-							Image(systemName: poolFolded ? "chevron.right" : "chevron.down")
-								.font(.system(size: 11, weight: .semibold))
-								.frame(width: 22, height: 18)
-								.background(RoundedRectangle(cornerRadius: 5).fill(Color.primary.opacity(hoverPool ? 0.08 : 0)))
-						}
-						.buttonStyle(.plain)
-						.foregroundStyle(.secondary)
-						.opacity(hoverPool ? 1 : 0)
-						.help(poolFolded ? "Show your computers" : "Hide your computers")
-					}
-					.onHover { hoverPool = $0 }
-					.tag(Page.pool)
-					if !poolFolded {
-					groupLabel("Compute")
-					ForEach(m.shown.filter(\.canRun)) { c in
-						sidebarRow(name: c.name, dot: c.isThisMac ? thisMacDot : computerDot(c), icon: c.icon, you: c.isThisMac)
-							.padding(.leading, 14)
-							.contextMenu { removeMenu(c, m) }
-							.tag(c.isThisMac ? Page.thisMac : Page.computer(c.id))
-						if page == (c.isThisMac ? Page.thisMac : Page.computer(c.id)) { sectionRows }
-					}
-					if !m.computers.contains(where: { $0.isThisMac }) {
-						sidebarRow(name: m.relayName, dot: thisMacDot, icon: "laptopcomputer", you: true)
-							.padding(.leading, 14)
-							.tag(Page.thisMac)
-					}
-					if m.shown.contains(where: { !$0.canRun }) {
-						groupLabel("Access Only")
-						ForEach(m.shown.filter { !$0.canRun }) { c in
-							sidebarRow(name: c.name, dot: computerDot(c), icon: c.icon)
-								.padding(.leading, 14)
-								.contextMenu { removeMenu(c, m) }
-								.tag(Page.computer(c.id))
-						}
-					}
+					Label(m.poolTitle, systemImage: "server.rack").lineLimit(1)
+						.tag(Page.pool)
+					// Your computers are listed on the pool page, not here.
 					Label("Add Compute", systemImage: "plus")
 						.foregroundStyle(.secondary)
 						.padding(.leading, 14)
 						.tag(Page.add)
-					}
 				}
 				Section {
 					// More: folded by default; opens by itself when one of its pages is showing.
