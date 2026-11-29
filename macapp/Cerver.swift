@@ -3460,6 +3460,44 @@ struct SignedInApp: Decodable, Identifiable {
 	let name: String
 	let access: String          // "run", "look", or "full" (connected before access levels)
 	let last_used_at: String?
+	let computes: [String]?     // nil = all computers; else compute ids, plus "cloud"
+	let expires_at: String?     // nil = until removed
+
+	enum K: String, CodingKey { case id, name, access, last_used_at, computes, expires_at }
+	init(from d: Decoder) throws {
+		let c = try d.container(keyedBy: K.self)
+		id = try c.decode(String.self, forKey: .id)
+		name = try c.decode(String.self, forKey: .name)
+		access = (try? c.decode(String.self, forKey: .access)) ?? "full"
+		last_used_at = try? c.decode(String.self, forKey: .last_used_at)
+		computes = try? c.decode([String].self, forKey: .computes)   // "all" fails to decode → nil
+		expires_at = try? c.decode(String.self, forKey: .expires_at)
+	}
+	var ends: Date? { parseISO(expires_at) }
+	var ended: Bool { ends.map { $0 <= Date() } ?? false }
+}
+
+/// A computer in the pool, for the "which computers" menu.
+struct PoolPick: Identifiable { let id: String; let name: String }
+
+/// "Mac mini only", "2 computers + cloud", "All computers".
+func computesText(_ c: [String]?, _ pool: [PoolPick]) -> String {
+	guard let c = c else { return "All computers" }
+	let ids = c.filter { $0 != "cloud" }
+	let cloud = c.contains("cloud")
+	var t: String
+	if ids.isEmpty { t = cloud ? "Cloud only" : "No computers" ; return t }
+	if ids.count == 1 { t = (pool.first { $0.id == ids[0] }?.name ?? "1 computer") + " only" }
+	else { t = "\(ids.count) computers" }
+	return cloud ? t + " + cloud" : t
+}
+
+/// "until removed", "ends today 14:13", "ended 13:13".
+func endsText(_ a: SignedInApp) -> String {
+	guard let e = a.ends else { return "until you remove it" }
+	let f = DateFormatter()
+	f.dateFormat = Calendar.current.isDateInToday(e) ? "HH:mm" : "d MMM HH:mm"
+	return (a.ended ? "ended " : "ends ") + f.string(from: e)
 }
 
 /// What this Mac remembers about the keys it made: the key's start and end, never
@@ -3502,11 +3540,41 @@ final class AppsModel: ObservableObject {
 	@Published var paste: (name: String, text: String)?
 	/// Apps that signed in with Cerver from their own side (ChatGPT, Codex…).
 	@Published var signedIn: [SignedInApp] = []
+	/// Your computers, for the "which computers" menu.
+	@Published var pool: [PoolPick] = []
 
 	func refreshSignedIn() async {
 		guard let d = await gatewayGET("/v2/connected-apps"),
 			let rows = (try? JSONDecoder().decode([String: [SignedInApp]].self, from: d))?["apps"] else { return }
 		signedIn = rows
+		if let p = await gatewayGET("/v2/pool"),
+			let j = try? JSONSerialization.jsonObject(with: p) as? [String: Any],
+			let ms = j["machines"] as? [[String: Any]] {
+			pool = ms.compactMap { m in
+				guard let id = m["compute_id"] as? String else { return nil }
+				return PoolPick(id: id, name: (m["name"] as? String) ?? id)
+			}
+		}
+	}
+
+	private func patch(_ app: SignedInApp, _ body: [String: Any], _ what: String) async {
+		busy = app.id; error = nil
+		defer { busy = nil }
+		let b = try? JSONSerialization.data(withJSONObject: body)
+		if await gatewayRequest("PATCH", "/v2/connected-apps/" + app.id, body: b) == nil {
+			error = "Couldn't change \(what) for \(app.name). Try again."
+		}
+		await refreshSignedIn()
+	}
+
+	/// nil = all computers.
+	func setComputes(_ app: SignedInApp, _ ids: [String]?) async {
+		await patch(app, ["computes": ids.map { $0 as Any } ?? "all"], "which computers it may use")
+	}
+
+	/// Seconds from now, or 0 for until removed.
+	func setExpiry(_ app: SignedInApp, _ seconds: Int) async {
+		await patch(app, ["expires_in": seconds == 0 ? NSNull() : seconds], "how long it may stay")
 	}
 
 	func setAccess(_ app: SignedInApp, _ access: String) async {
@@ -3710,8 +3778,11 @@ struct ConnectorsPage: View {
 							Image(systemName: app.access == "look" ? "eye" : "bolt.horizontal").frame(width: 22).foregroundStyle(.secondary)
 							VStack(alignment: .leading, spacing: 2) {
 								Text(app.name).font(.system(size: 14))
-								Text(accessText(app.access) + " · " + agoText(parseISO(app.last_used_at)))
-									.font(.system(size: 11.5)).foregroundStyle(app.access == "full" ? .orange : .secondary)
+								Text(app.ended ? "Access ended. Reconnect it from \(app.name), or remove it."
+									: accessText(app.access) + " · " + agoText(parseISO(app.last_used_at)))
+									.font(.system(size: 11.5)).foregroundStyle(app.ended ? .red : app.access == "full" ? .orange : .secondary)
+								Text(computesText(app.computes, a.pool) + " · " + endsText(app))
+									.font(.system(size: 11.5, weight: .medium)).foregroundStyle(app.ended ? .red : .primary.opacity(0.75))
 							}
 							Spacer()
 							if a.busy == app.id { ProgressView().controlSize(.small) }
@@ -3723,8 +3794,32 @@ struct ConnectorsPage: View {
 								Text("Look only").tag("look")
 								if app.access == "full" { Text("Full access").tag("full") }
 							}
-							.labelsHidden().frame(width: 140).disabled(a.busy != nil)
-							Button("Disconnect") { Task { await a.disconnect(app) } }.disabled(a.busy != nil)
+							.labelsHidden().frame(width: 140).disabled(a.busy != nil || app.ended)
+							Menu(computesText(app.computes, a.pool)) {
+								Button { Task { await a.setComputes(app, nil) } } label: {
+									if app.computes == nil { Label("All computers", systemImage: "checkmark") } else { Text("All computers") }
+								}
+								Divider()
+								ForEach(a.pool + [PoolPick(id: "cloud", name: "Cloud computers")]) { p in
+									let on = app.computes?.contains(p.id) ?? false
+									Button {
+										var cur = app.computes ?? []
+										if on { cur.removeAll { $0 == p.id } } else { cur.append(p.id) }
+										Task { await a.setComputes(app, cur.isEmpty ? nil : cur) }
+									} label: {
+										if on { Label(p.name + " only", systemImage: "checkmark") } else { Text(p.name) }
+									}
+								}
+							}
+							.frame(width: 150).disabled(a.busy != nil || app.ended)
+							Menu(app.expires_at == nil ? "Until removed" : (app.ended ? "Ended" : "Time limit")) {
+								Button("Until I remove it") { Task { await a.setExpiry(app, 0) } }
+								Button("1 hour from now") { Task { await a.setExpiry(app, 3600) } }
+								Button("1 day from now") { Task { await a.setExpiry(app, 86400) } }
+								Button("30 days from now") { Task { await a.setExpiry(app, 2592000) } }
+							}
+							.frame(width: 120).disabled(a.busy != nil)
+							Button(app.ended ? "Remove" : "Disconnect") { Task { await a.disconnect(app) } }.disabled(a.busy != nil)
 						}
 						.padding(.horizontal, 16).padding(.vertical, 12)
 					}
