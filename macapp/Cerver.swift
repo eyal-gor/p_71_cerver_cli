@@ -1697,10 +1697,6 @@ struct PoolPage: View {
 					}
 				}
 			}
-			HStack(spacing: 18) {
-				Button { open(.permissions) } label: { Label("Security", systemImage: "lock.shield") }.buttonStyle(.link)
-				Button { open(.add) } label: { Label("Add Compute", systemImage: "plus") }.buttonStyle(.link)
-			}
 			if view == "Computers", let ex = m.computers.first(where: { !$0.isThisMac && !$0.isPhone && $0.net != nil })?.net {
 				reachCard(ex)
 			}
