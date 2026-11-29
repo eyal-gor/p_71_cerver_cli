@@ -471,12 +471,17 @@ final class Model: ObservableObject {
 
 	var updateAvailable: Bool { updates?.any ?? false }
 
+	/// Updates install by themselves unless you switch this off (Settings → Updates).
+	@Published var autoUpdate: Bool = UserDefaults.standard.object(forKey: "autoUpdate") as? Bool ?? true
+	func setAutoUpdate(_ on: Bool) { autoUpdate = on; UserDefaults.standard.set(on, forKey: "autoUpdate") }
+
 	/// Asks `cerver update --check --json` what's installed and what's new.
-	/// On launch and every hour. When something is new and you haven't used
-	/// the app for 10 minutes, it updates itself and reopens in the background.
+	/// On launch and every hour. When something is new, automatic updates are
+	/// on, and the window has been in the background for 2 minutes, it updates
+	/// itself and reopens in the background.
 	func checkUpdates(force: Bool = false) {
 		if NSApp.isActive { lastActive = Date() }
-		if updates?.any == true, !updating, !NSApp.isActive, Date().timeIntervalSince(lastActive) > 600,
+		if autoUpdate, updates?.any == true, !updating, !NSApp.isActive, Date().timeIntervalSince(lastActive) > 120,
 		   Date().timeIntervalSince(lastAutoUpdate) > 3600 {
 			lastAutoUpdate = Date()
 			updateNow(quiet: true)
@@ -2748,6 +2753,11 @@ struct SettingsPage: View {
 				Divider().padding(.leading, 16)
 				versionRow("Network service", u.net)
 				Divider().padding(.leading, 16)
+				Row(label: "Update automatically") {
+					Toggle("", isOn: Binding(get: { m.autoUpdate }, set: { m.setAutoUpdate($0) }))
+						.toggleStyle(.switch).labelsHidden()
+				}
+				Divider().padding(.leading, 16)
 				Row(label: "Last updated") {
 					Text(lastUpdated).foregroundStyle(.secondary)
 				}
@@ -2767,7 +2777,9 @@ struct SettingsPage: View {
 				Row(label: "Checking…") { ProgressView().controlSize(.small) }
 			}
 		}
-		Text("Cerver updates itself every few hours, and never while an agent is running.")
+		Text(m.autoUpdate
+			? "New versions install by themselves within about an hour, while the Cerver window is in the background."
+			: "Automatic updates are off. Use Update now when a new version shows up here.")
 			.font(.callout).foregroundStyle(.secondary)
 		if let p = m.updateProblem {
 			problem(p)
