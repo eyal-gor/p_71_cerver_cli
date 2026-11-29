@@ -937,9 +937,23 @@ struct MainWindow: View {
 			sidebar
 				.navigationSplitViewColumnWidth(min: 210, ideal: 240, max: 300)
 		} detail: {
-			ZStack {
+			ZStack(alignment: .bottomTrailing) {
 				Color(nsColor: .textBackgroundColor).ignoresSafeArea()
 				detail
+				// Ask Cerver: anything about your account or your computers, from any page.
+				if page != .session {
+					Button { page = .session } label: {
+						Label("Ask Cerver", systemImage: "bubble.left.and.text.bubble.right")
+							.font(.system(size: 13, weight: .semibold))
+							.padding(.horizontal, 14).padding(.vertical, 9)
+							.background(Capsule().fill(Color.accentColor))
+							.foregroundStyle(.white)
+							.shadow(color: .black.opacity(0.18), radius: 8, y: 3)
+					}
+					.buttonStyle(.plain)
+					.help("Ask about your account, your computers, connected apps or costs, or have it do something")
+					.padding(20)
+				}
 			}
 		}
 		.frame(minWidth: 760, minHeight: 540)
@@ -952,7 +966,7 @@ struct MainWindow: View {
 		}
 	}
 
-	/// Hand a task to an agent on a computer and show the conversation (Ask Compute Pool).
+	/// Hand a task to an agent on a computer and show the conversation (Ask Cerver).
 	var askAgent: AskAgent {
 		AskAgent { prompt, name, isThisMac in
 			session.reset()
@@ -1026,9 +1040,6 @@ struct MainWindow: View {
 					.onHover { hoverPool = $0 }
 					.tag(Page.pool)
 					if !poolFolded {
-					Label("Ask Compute Pool", systemImage: "bubble.left.and.text.bubble.right")
-						.padding(.leading, 14)
-						.tag(Page.session)
 					groupLabel("Compute")
 					ForEach(m.shown.filter(\.canRun)) { c in
 						sidebarRow(name: c.name, dot: c.isThisMac ? thisMacDot : computerDot(c), icon: c.icon, you: c.isThisMac)
@@ -2312,7 +2323,7 @@ struct PermissionsPage: View {
 			summary
 
 			section("1. How much of this Mac can your agents see?")
-			Text("Applies to agents sent here through Cerver: from this app, Ask Compute Pool, or your other computers. Claude Code you open yourself in Terminal follows its own settings. Other people's agents never see your files.")
+			Text("Applies to agents sent here through Cerver: from this app, Ask Cerver, or your other computers. Claude Code you open yourself in Terminal follows its own settings. Other people's agents never see your files.")
 				.font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
 			Card {
 				ForEach(Array(choices.enumerated()), id: \.element.id) { n, ch in
@@ -2348,7 +2359,7 @@ struct PermissionsPage: View {
 				Card {
 					Row(label: "The folder each agent is started in", note: "Usually a project, e.g. the folder you open in Claude Code.") { EmptyView() }
 					Divider().padding(.leading, 16)
-					Row(label: "When no folder is given, agents start in", note: sec.startShown + "  ·  Ask Compute Pool, cerver run") {
+					Row(label: "When no folder is given, agents start in", note: sec.startShown + "  ·  Ask Cerver, cerver run") {
 						Button("Change…") { if let f = SecurityRules.pick("Start here").first { sec.start = f; saveSec() } }.buttonStyle(.link)
 						if !sec.start.isEmpty { Button("Default") { sec.start = ""; saveSec() }.buttonStyle(.link) }
 					}
@@ -2848,6 +2859,26 @@ final class SessionModel: ObservableObject {
 		problem = nil
 	}
 
+	/// The first message carries a snapshot of the account, fetched by the app
+	/// (the agent's fence keeps it away from the key, which is right).
+	static func accountContext() async -> String {
+		func obj(_ d: Data?) -> [String: Any]? { d.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } }
+		var lines: [String] = []
+		if let st = obj(await gatewayGET("/v2/start")), let sum = st["summary"] as? String { lines.append("Account: " + sum) }
+		if let p = obj(await gatewayGET("/v2/pool")), let ms = p["machines"] as? [[String: Any]] {
+			for m in ms { lines.append("Computer: \(m["name"] ?? "?") (\(m["compute_id"] ?? "")) · \((m["online"] as? Bool) == true ? "online" : "offline") · \(m["state"] ?? "")") }
+		}
+		if let a = obj(await gatewayGET("/v2/connected-apps")), let apps = a["apps"] as? [[String: Any]] {
+			for x in apps {
+				let comp = (x["computes"] as? [String])?.joined(separator: ", ") ?? "all computers"
+				let ends = (x["expires_at"] as? String).map { "access ends " + $0 } ?? "until removed"
+				lines.append("Connected app: \(x["name"] ?? "?") · \(x["access"] ?? "") · computers: \(comp) · \(ends) · last used \(x["last_used_at"] as? String ?? "never")")
+			}
+		}
+		lines.append("Now: " + ISO8601DateFormatter().string(from: Date()))
+		return "(You are Ask Cerver, inside the Cerver app. Here is my Cerver account as of now; answer account questions from it, in plain words, briefly, with times in my local time zone (\(TimeZone.current.identifier)). For anything else, act on this computer as usual.\n" + lines.joined(separator: "\n") + ")\n\n"
+	}
+
 	func send(_ text: String, on: String) {
 		let prompt = text.trimmingCharacters(in: .whitespacesAndNewlines)
 		guard !prompt.isEmpty, !working else { return }
@@ -2857,8 +2888,10 @@ final class SessionModel: ObservableObject {
 		var args = ["run", "--json", "--timeout", "1800"]
 		// A follow-up continues the session (it keeps its agent and computer).
 		if let sid = sessionID { args += ["--resume", sid] } else { args += ["--cli", cli] + (on.isEmpty ? [] : ["--on", on]) }
-		args.append(prompt)
+		// The first message tells the agent it can answer account questions too.
+		let first = sessionID == nil
 		Task.detached {
+			args.append(first ? await SessionModel.accountContext() + prompt : prompt)
 			struct Reply: Decodable { let session_id: String; let seconds: Int; let reply: String }
 			let (ok, out) = runCerver(args)
 			let line = out.split(separator: "\n").last.map(String.init) ?? ""
@@ -2882,6 +2915,10 @@ struct SessionPage: View {
 	@State private var draft = ""
 	@State private var tip = 0
 	let tips = [
+		"Which apps can use my computers, and until when?",
+		"Which of my computers are online right now?",
+		"What did I spend on Cerver this week?",
+		"Who else can use my pool?",
 		"Why is my computer slow?",
 		"Clean up my Desktop: sort the files into folders by type.",
 		"What's using my disk? Show the 10 biggest folders.",
@@ -2942,7 +2979,7 @@ struct SessionPage: View {
 
 	var header: some View {
 		HStack(spacing: 12) {
-			Text("Ask Compute Pool").font(.system(size: 17, weight: .semibold))
+			Text("Ask Cerver").font(.system(size: 17, weight: .semibold))
 			Spacer()
 			// Where it runs and which agent: chosen before the first message.
 			Menu {
@@ -2967,8 +3004,8 @@ struct SessionPage: View {
 
 	var empty: some View {
 		VStack(alignment: .leading, spacing: 8) {
-			Text("Ask \(target?.name ?? "your computer") anything").font(.system(size: 22, weight: .semibold))
-			Text("An agent (\(s.cli == "codex" ? "Codex" : "Claude"), with your login) answers on that computer, as you, so it can look and act there.")
+			Text("Ask Cerver anything").font(.system(size: 22, weight: .semibold))
+			Text("Your account, your computers, which apps can use them, what it all costs. Or have it do something on \(target?.name ?? "a computer"). \(s.cli == "codex" ? "Codex" : "Claude") answers there, with your login.")
 				.foregroundStyle(.secondary)
 			// Rolling examples: a new one every few seconds; click to use it.
 			Button { draft = tips[tip]; focused = true } label: {
@@ -4419,7 +4456,7 @@ struct AccessSection: View {
 			Image(systemName: "folder.fill").foregroundStyle(Color.accentColor).frame(width: 16)
 			VStack(alignment: .leading, spacing: 3) {
 				Text("Starts in " + startFolder).font(.system(size: 13, weight: .medium))
-				Text("When a request names no folder (Ask Compute Pool, cerver run). A request can name a project folder instead.")
+				Text("When a request names no folder (Ask Cerver, cerver run). A request can name a project folder instead.")
 					.font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
 			}
 			Spacer()
@@ -4465,7 +4502,7 @@ struct AccessSection: View {
 			}
 			Card {
 				header("Tasks sent here through Cerver", "arrow.down.circle", change: c.isThisMac ? "Change in Security" : "", .permissions)
-				Text("From " + (others.isEmpty ? "your other computers" : others.joined(separator: ", ")) + ", Ask Compute Pool, or `cerver run`. \(c.isThisMac ? "This Mac" : c.name)'s rules decide, wherever the task came from.")
+				Text("From " + (others.isEmpty ? "your other computers" : others.joined(separator: ", ")) + ", Ask Cerver, or `cerver run`. \(c.isThisMac ? "This Mac" : c.name)'s rules decide, wherever the task came from.")
 					.font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
 					.padding(.horizontal, 16).padding(.bottom, 4)
 				switch mode {
@@ -5264,7 +5301,7 @@ struct Flow: Layout {
 
 /// Cleanup: an agent on the chosen computer finds what fills its disk and
 /// what slows it down, and cleans only the safe things, only when asked.
-/// Each button hands the task to Claude on that computer (Ask Compute Pool).
+/// Each button hands the task to Claude on that computer (Ask Cerver).
 struct CleanupPage: View {
 	@ObservedObject var m: Model
 	@Environment(\.askAgent) private var ask
@@ -5310,7 +5347,7 @@ struct CleanupPage: View {
 				.padding(.top, 6)
 			}
 			.font(.callout)
-			Text("Each button opens the conversation in Ask Compute Pool, where you can ask follow-ups. Agents can do the same from Claude Code with cerver run.")
+			Text("Each button opens the conversation in Ask Cerver, where you can ask follow-ups. Agents can do the same from Claude Code with cerver run.")
 				.font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
 		}
 		.alert("Clean the safe things on \(confirm?.name ?? "")?", isPresented: Binding(get: { confirm != nil }, set: { if !$0 { confirm = nil } }), presenting: confirm) { c in
@@ -5509,7 +5546,7 @@ struct AgentsPage: View {
 
 				Text("Recent jobs").font(.system(size: 15, weight: .semibold)).padding(.top, 6)
 				if j.jobs.isEmpty {
-					Card { Row(label: "No jobs yet", note: "Send one: Ask Compute Pool, or `cerver run --on this-mac \"…\"` from another computer.") { EmptyView() } }
+					Card { Row(label: "No jobs yet", note: "Send one: Ask Cerver, or `cerver run --on this-mac \"…\"` from another computer.") { EmptyView() } }
 				} else {
 					Card { ForEach(j.jobs) { job in jobRow(job); if job.id != j.jobs.last?.id { Divider().padding(.leading, 16) } } }
 				}
