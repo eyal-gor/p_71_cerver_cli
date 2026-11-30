@@ -3484,6 +3484,42 @@ struct SignedInApp: Decodable, Identifiable {
 	var ended: Bool { ends.map { $0 <= Date() } ?? false }
 }
 
+/// An app the person approved on Cerver's "Connect with Cerver" page, like Kompany.
+/// It holds a limited key: only what was ticked on that page.
+struct GrantedApp: Decodable, Identifiable {
+	let project: String
+	let app: String
+	let scopes: [String]             // "pool", "agents", "models"
+	let subscriptions: [String]?     // "claude", "codex", "grok"; nil = connected before subscriptions were named
+	let models_cap_usd: Double?
+	let spent_usd_month: Double?
+	let connected_at: String?
+	var id: String { project }
+}
+
+/// "Your computers and agents · Claude Code and Codex · models $0.40 of $5.00 this month".
+func grantText(_ g: GrantedApp) -> String {
+	func joined(_ a: [String]) -> String {
+		a.count < 2 ? a.joined() : a.dropLast().joined(separator: ", ") + " and " + a[a.count - 1]
+	}
+	var parts: [String] = []
+	var may: [String] = []
+	if g.scopes.contains("pool") { may.append("computers") }
+	if g.scopes.contains("agents") { may.append("agents") }
+	if !may.isEmpty { parts.append("Your " + joined(may)) }
+	if g.scopes.contains("pool"), let subs = g.subscriptions {
+		let names = subs.map { ["claude": "Claude Code", "codex": "Codex", "grok": "Grok"][$0] ?? $0 }
+		parts.append(names.isEmpty ? "no subscription" : joined(names))
+	}
+	if g.scopes.contains("models") {
+		let cap = g.models_cap_usd ?? 0
+		parts.append(cap == 0 ? "no budget for paid models" : String(format: "models $%.2f of $%.2f this month", g.spent_usd_month ?? 0, cap))
+	} else {
+		parts.append("no models")
+	}
+	return parts.joined(separator: " · ")
+}
+
 /// A computer in the pool, for the "which computers" menu.
 struct PoolPick: Identifiable { let id: String; let name: String }
 
@@ -3547,10 +3583,30 @@ final class AppsModel: ObservableObject {
 	@Published var paste: (name: String, text: String)?
 	/// Apps that signed in with Cerver from their own side (ChatGPT, Codex…).
 	@Published var signedIn: [SignedInApp] = []
+	/// Apps approved on the "Connect with Cerver" page (Kompany…).
+	@Published var granted: [GrantedApp] = []
 	/// Your computers, for the "which computers" menu.
 	@Published var pool: [PoolPick] = []
 
+	func refreshGranted() async {
+		guard let d = await gatewayGET("/v2/connect/apps"),
+			let rows = (try? JSONDecoder().decode([String: [GrantedApp]].self, from: d))?["apps"] else { return }
+		granted = rows
+	}
+
+	/// Removes the app's permission and its key on Cerver. The app must connect again to come back.
+	func disconnect(_ g: GrantedApp) async {
+		busy = g.id; error = nil
+		defer { busy = nil }
+		let path = "/v2/connect/apps/" + (g.project.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? g.project)
+		if await gatewayRequest("DELETE", path) == nil {
+			error = "Couldn't disconnect \(g.app). Try again."
+		}
+		await refreshGranted()
+	}
+
 	func refreshSignedIn() async {
+		await refreshGranted()
 		guard let d = await gatewayGET("/v2/connected-apps"),
 			let rows = (try? JSONDecoder().decode([String: [SignedInApp]].self, from: d))?["apps"] else { return }
 		signedIn = rows
@@ -3774,13 +3830,32 @@ struct ConnectorsPage: View {
 				}
 			}
 
-			if !a.signedIn.isEmpty {
+			if !a.signedIn.isEmpty || !a.granted.isEmpty {
 				Text("Signed in with Cerver").font(.system(size: 17, weight: .semibold)).padding(.top, 6)
-				Text("Apps that connected from their side, like ChatGPT. Choose what each can do, or disconnect it. Changes apply within a minute.")
+				Text("Apps that connected from their side, like ChatGPT or Kompany. Choose what each can do, or disconnect it. Changes apply within a minute.")
 					.font(.callout).foregroundStyle(.secondary)
 				Card {
-					ForEach(Array(a.signedIn.enumerated()), id: \.element.id) { i, app in
+					ForEach(Array(a.granted.enumerated()), id: \.element.id) { i, g in
 						if i > 0 { Divider().padding(.leading, 16) }
+						HStack(alignment: .firstTextBaseline, spacing: 10) {
+							Image(systemName: "checkmark.shield").frame(width: 22).foregroundStyle(.secondary)
+							VStack(alignment: .leading, spacing: 3) {
+								Text(g.app).font(.system(size: 14, weight: .medium)).lineLimit(1)
+								Text(grantText(g))
+									.font(.system(size: 12)).foregroundStyle(.secondary)
+									.fixedSize(horizontal: false, vertical: true)
+								Text("You chose this on Cerver's approve page. To change it, disconnect and connect again from \(g.app).")
+									.font(.system(size: 11.5)).foregroundStyle(.tertiary)
+									.fixedSize(horizontal: false, vertical: true)
+							}
+							Spacer(minLength: 12)
+							if a.busy == g.id { ProgressView().controlSize(.small) }
+							Button("Disconnect") { Task { await a.disconnect(g) } }.disabled(a.busy != nil)
+						}
+						.padding(.horizontal, 16).padding(.vertical, 12)
+					}
+					ForEach(Array(a.signedIn.enumerated()), id: \.element.id) { i, app in
+						if i > 0 || !a.granted.isEmpty { Divider().padding(.leading, 16) }
 						VStack(alignment: .leading, spacing: 10) {
 							HStack(alignment: .firstTextBaseline, spacing: 10) {
 								Image(systemName: app.access == "look" ? "eye" : "bolt.horizontal").frame(width: 22).foregroundStyle(.secondary)
