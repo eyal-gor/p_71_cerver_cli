@@ -1,6 +1,8 @@
 # Cerver on Windows, end to end on a real Windows machine: build cerver.exe and
 # the app, install them with cerver.ai/install.ps1 (from these builds), and
 # check that the app runs the relay and shows this PC's Agents page.
+# The net job joins a Cerver network: Wintun interface, Windows service,
+# check-in with the live gateway, the relay, names in the hosts file.
 name: windows
 on:
   push:
@@ -86,3 +88,117 @@ jobs:
           if (Get-Process CerverApp -ErrorAction SilentlyContinue) { throw "the app is still running" }
           try { Invoke-RestMethod http://127.0.0.1:18081/health -TimeoutSec 3; throw "the relay is still running" } catch { if ($_.Exception.Message -match "still") { throw } }
           Write-Host "stopped"
+
+  net:
+    runs-on: windows-latest # runs as admin, like "Run as administrator"
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Fetch wintun.dll (checksum-checked)
+        shell: bash
+        run: bash scripts/wintun.sh
+      - name: Build
+        shell: pwsh
+        env:
+          GOFLAGS: -mod=mod
+          CGO_ENABLED: "0"
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          $LD = "-X github.com/eyal-gor/p_71_cerver_cli/internal/version.Version=1.0.0-test"
+          go build -ldflags "$LD" -o dist/cerver.exe ./cmd/cerver
+          go build -ldflags "$LD -H=windowsgui" -o dist/CerverApp.exe ./cmd/cerverapp
+          go test ./internal/wgnet/
+      # One step: on Windows, Actions ends every process a step started when the step ends.
+      - name: Join the network as a Windows service, check it, leave
+        shell: pwsh
+        env:
+          CERVER_NET_CI_KEY: ${{ secrets.CERVER_NET_CI_KEY }}
+        run: |
+          $gw = "https://gateway.cerver.ai"
+          # A fresh trial account each run: it has no email, so the device
+          # goes in without an approval link. A saved key is the fallback.
+          $key = $null
+          try { $key = (Invoke-RestMethod -Method Post "$gw/v2/auth/temp-signup").api_key } catch { Write-Host "trial signup failed: $($_.Exception.Message)" }
+          if (-not $key) { $key = $env:CERVER_NET_CI_KEY }
+          if (-not $key) { throw "no Cerver key: trial signup failed and the CERVER_NET_CI_KEY secret isn't set" }
+          Write-Host "::add-mask::$key"
+          New-Item -ItemType Directory -Force "$HOME\.cerver" | Out-Null
+          "CERVER_API_KEY=$key`nCERVER_GATEWAY_URL=$gw" | Set-Content "$HOME\.cerver\cerver.env"
+          $name = "win-ci-$env:GITHUB_RUN_ID"
+          $cerver = (Resolve-Path dist\cerver.exe).Path
+          $status = "$env:ProgramData\Cerver\cerver-net.json"
+          $log = "$env:ProgramData\Cerver\cerver-net.log"
+          $hosts = "$env:SystemRoot\System32\drivers\etc\hosts"
+          function Show-Log { Write-Host "---- cerver-net.log ----"; Get-Content $log -ErrorAction SilentlyContinue | Select-Object -Last 60 }
+          function Now { [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() }
+          # Up = the status file, written after $since, has an address and a connected relay.
+          function Wait-Up($what, $since) {
+            for ($i = 0; $i -lt 60; $i++) {
+              Start-Sleep 2
+              $s = Get-Content $status -Raw -ErrorAction SilentlyContinue | ConvertFrom-Json -ErrorAction SilentlyContinue
+              if ($s -and $s.ip -and $s.relay_connected -and $s.updated -gt $since) { return $s }
+            }
+            Show-Log; throw "${what}: the network never came up (no address, or the relay never connected)"
+          }
+          try {
+            $t = Now
+            # ── Install: the service, its program in Program Files, wintun.dll next to it
+            & $cerver net install --name $name
+            if ($LASTEXITCODE -ne 0) { Show-Log; throw "cerver net install failed" }
+            $svc = Get-Service cerver-net
+            Write-Host "service: $($svc.Status), $($svc.StartType)"
+            if ($svc.StartType -ne "Automatic") { throw "the service doesn't start with Windows" }
+            if (-not (Test-Path "$env:ProgramFiles\Cerver\wintun.dll")) { throw "no wintun.dll next to the service's program" }
+            # ── Up: address, relay, status file
+            $s = Wait-Up "after install" $t
+            Write-Host "status: $($s | ConvertTo-Json -Compress)"
+            if ($s.ip -notmatch '^100\.96\.') { throw "address $($s.ip) isn't on the Cerver network" }
+            # ── The interface has the address, and the PC answers on it
+            $addr = Get-NetIPAddress -InterfaceAlias Cerver -AddressFamily IPv4 -ErrorAction SilentlyContinue
+            Write-Host "interface: $($addr.IPAddress)/$($addr.PrefixLength)"
+            if ($addr.IPAddress -ne $s.ip) { throw "the Cerver interface doesn't have $($s.ip)" }
+            Get-NetIPInterface -InterfaceAlias Cerver -AddressFamily IPv4 | Format-Table InterfaceAlias, NlMtu, ConnectionState | Out-String | Write-Host
+            if (-not (Test-Connection $s.ip -Count 1 -Quiet)) { throw "no answer from our own address" }
+            # ── Names: this PC in the hosts file, CRLF kept
+            $h = Get-Content $hosts -Raw
+            if ($h -notmatch [regex]::Escape("$($s.ip)`t$name $name.cerver")) { Write-Host $h; throw "no name for this PC in the hosts file" }
+            if (-not (Test-Connection "$name.cerver" -Count 1 -Quiet)) { throw "$name.cerver doesn't resolve to this PC" }
+            # ── The gateway sees it: online, Windows
+            $net = Invoke-RestMethod -Headers @{ Authorization = "Bearer $key" } "$gw/v2/net"
+            $me = $net.nodes | Where-Object { $_.name -eq $name }
+            Write-Host "gateway: $($me | Select-Object name, ip, os, online | ConvertTo-Json -Compress)"
+            if (-not $me -or -not $me.online -or $me.os -ne "windows" -or $me.ip -ne $s.ip) { throw "the gateway doesn't show $name online as windows at $($s.ip)" }
+            & $cerver net
+            # ── The tray app reads the same state
+            Start-Process dist\CerverApp.exe
+            $line = $null
+            for ($i = 0; $i -lt 30; $i++) { Start-Sleep 1; try { $line = (Invoke-RestMethod http://127.0.0.1:18090/app/state -TimeoutSec 3).net; break } catch {} }
+            Write-Host "app: $line"
+            if ($line -notmatch [regex]::Escape($s.ip)) { throw "the app doesn't show the network" }
+            Stop-Process -Name CerverApp -Force -ErrorAction SilentlyContinue
+            # ── Windows starts it again after it stops on its own (like after an update)
+            $pid0 = (Get-CimInstance Win32_Service -Filter "Name='cerver-net'").ProcessId
+            $t = Now
+            Stop-Process -Id $pid0 -Force
+            $s = Wait-Up "after a crash" ($t + 5)
+            $pid1 = (Get-CimInstance Win32_Service -Filter "Name='cerver-net'").ProcessId
+            Write-Host "service process $pid0 -> $pid1, back at $($s.ip)"
+            if ($pid1 -eq $pid0 -or -not $pid1) { throw "the service didn't come back after it stopped" }
+            # ── Restart by hand
+            Restart-Service cerver-net
+            $s = Wait-Up "after Restart-Service" ((Now) + 1)
+            Show-Log
+          } finally {
+            # ── Leave: no service, no names, no status file, no interface
+            & $cerver net uninstall
+            & $cerver net rm $name
+          }
+          if (Get-Service cerver-net -ErrorAction SilentlyContinue) { throw "the service is still there" }
+          if ((Get-Content $hosts -Raw) -match "cerver net") { throw "names left in the hosts file" }
+          if (Test-Path $status) { throw "status file left behind" }
+          if (Get-NetAdapter -Name Cerver -ErrorAction SilentlyContinue) { throw "the Cerver interface is still there" }
+          Write-Host "left the network cleanly"
