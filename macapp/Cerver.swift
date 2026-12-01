@@ -4954,27 +4954,86 @@ struct LocationPage: View {
 	@StateObject private var l = LocationModel()
 	@State private var region = MKCoordinateRegion(center: CLLocationCoordinate2D(latitude: 32.08, longitude: 34.78), span: MKCoordinateSpan(latitudeDelta: 0.5, longitudeDelta: 0.5))
 	@State private var fitted = false
+	@State private var hovered: String?
+
+	/// Devices at the same spot share one pin (two computers on the same network).
+	struct PinGroup: Identifiable {
+		let id: String
+		let coordinate: CLLocationCoordinate2D
+		var names: [String]
+		var ids: [String]
+		var phone: Bool
+		var exact: Bool
+	}
+	private func pinGroups() -> [PinGroup] {
+		var out: [PinGroup] = []
+		for d in l.devices {
+			guard let c = d.coordinate else { continue }
+			let key = String(format: "%.4f,%.4f", c.latitude, c.longitude)
+			if let i = out.firstIndex(where: { $0.id == key }) {
+				out[i].names.append(d.name); out[i].ids.append(d.id)
+				out[i].phone = out[i].phone || d.isPhone; out[i].exact = out[i].exact || d.location != nil
+			} else {
+				out.append(PinGroup(id: key, coordinate: c, names: [d.name], ids: [d.id], phone: d.isPhone, exact: d.location != nil))
+			}
+		}
+		return out
+	}
+
+	private func zoomButton(_ icon: String, _ help: String, _ act: @escaping () -> Void) -> some View {
+		Button(action: act) { Image(systemName: icon).font(.system(size: 12, weight: .semibold)).frame(width: 30, height: 28).contentShape(Rectangle()) }
+			.buttonStyle(.plain).help(help)
+	}
+
+	private func zoom(_ factor: Double) {
+		var r = region
+		r.span = MKCoordinateSpan(latitudeDelta: min(120, max(0.002, r.span.latitudeDelta * factor)), longitudeDelta: min(300, max(0.002, r.span.longitudeDelta * factor)))
+		withAnimation(.easeInOut(duration: 0.3)) { region = r }
+	}
+
+	/// Fly to one device: street level for an exact place, town level for a city.
+	private func focus(_ d: DevicePlace) {
+		guard let c = d.coordinate else { return }
+		let span = d.location != nil ? 0.012 : 0.08
+		withAnimation(.easeInOut(duration: 0.4)) { region = MKCoordinateRegion(center: c, span: MKCoordinateSpan(latitudeDelta: span, longitudeDelta: span)) }
+	}
 
 	var body: some View {
 		PageLayout(title: "Location", subtitle: "Where your devices are. Phones show their exact place once their person allows it in the Cerver app. Computers show the city they connect from.") {
-			let pins = l.devices.filter { $0.coordinate != nil }
+			let pins = pinGroups()
 			if !pins.isEmpty {
-				Map(coordinateRegion: $region, annotationItems: pins) { d in
-					MapAnnotation(coordinate: d.coordinate!) {
-						VStack(spacing: 3) {
-							Image(systemName: d.isPhone ? "iphone" : "desktopcomputer")
-								.font(.system(size: 13, weight: .semibold))
-								.foregroundStyle(.white)
-								.padding(7)
-								.background(Circle().fill(d.location != nil ? Color.accentColor : Color.gray))
-							Text(d.name).font(.caption2.weight(.semibold))
-								.padding(.horizontal, 5).padding(.vertical, 1)
-								.background(RoundedRectangle(cornerRadius: 4).fill(Color(nsColor: .windowBackgroundColor).opacity(0.9)))
+				ZStack(alignment: .topTrailing) {
+					Map(coordinateRegion: $region, interactionModes: .all, annotationItems: pins) { g in
+						MapAnnotation(coordinate: g.coordinate) {
+							VStack(spacing: 3) {
+								Image(systemName: g.phone ? "iphone" : "desktopcomputer")
+									.font(.system(size: 13, weight: .semibold))
+									.foregroundStyle(.white)
+									.padding(7)
+									.background(Circle().fill(g.exact ? Color.accentColor : Color.gray))
+									.overlay(Circle().stroke(Color.white, lineWidth: hovered.map { g.ids.contains($0) } == true ? 3 : 0))
+								Text(g.names.joined(separator: ", ")).font(.caption2.weight(.semibold))
+									.padding(.horizontal, 5).padding(.vertical, 1)
+									.background(RoundedRectangle(cornerRadius: 4).fill(Color(nsColor: .windowBackgroundColor).opacity(0.9)))
+							}
 						}
 					}
+					// Zoom: in, out, and back to every device.
+					VStack(spacing: 0) {
+						zoomButton("plus", "Zoom in") { zoom(0.5) }
+						Divider().frame(width: 30)
+						zoomButton("minus", "Zoom out") { zoom(2) }
+						Divider().frame(width: 30)
+						zoomButton("arrow.up.left.and.arrow.down.right", "Show all devices") { fit(animated: true) }
+					}
+					.background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .windowBackgroundColor).opacity(0.95)))
+					.overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.primary.opacity(0.12)))
+					.padding(10)
 				}
-				.frame(height: 340)
+				.frame(height: 380)
 				.clipShape(RoundedRectangle(cornerRadius: 14))
+				// MapKit takes the first region only once it's on screen: frame every pin then.
+				.onAppear { DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { fit(animated: true) } }
 			}
 			if !l.loaded { Text("Loading your devices…").foregroundStyle(.secondary) }
 			Card {
@@ -4994,8 +5053,13 @@ struct LocationPage: View {
 						}
 					}
 					.padding(.horizontal, 16).padding(.vertical, 12)
+					.background(hovered == d.id ? Color.accentColor.opacity(0.08) : Color.clear)
 					.contentShape(Rectangle())
-					.onTapGesture { if let c = d.coordinate { region = MKCoordinateRegion(center: c, span: MKCoordinateSpan(latitudeDelta: 0.02, longitudeDelta: 0.02)) } }
+					// Hover a device: the map flies to it and stays there (the corner button shows all again).
+					.onHover { inside in
+						if inside { hovered = d.id; focus(d) } else if hovered == d.id { hovered = nil }
+					}
+					.onTapGesture { focus(d) }
 				}
 			}
 			if let p = l.problem { Text(p).font(.callout).foregroundStyle(.red) }
@@ -5005,20 +5069,24 @@ struct LocationPage: View {
 		.task {
 			while !Task.isCancelled {
 				await l.load()
-				if !fitted { fit(); }
+				if !fitted { fit(animated: false) }
 				try? await Task.sleep(nanoseconds: 15_000_000_000)
 			}
 		}
 	}
 
-	/// Frame every pin once, when they first load.
-	private func fit() {
+	/// Frame every pin, with room around them. The map is wide, so the height
+	/// (latitude) is what usually cuts pins off: pad it most.
+	private func fit(animated: Bool) {
 		let cs = l.devices.compactMap(\.coordinate)
 		guard !cs.isEmpty else { return }
 		fitted = true
 		let lats = cs.map(\.latitude), lons = cs.map(\.longitude)
 		let c = CLLocationCoordinate2D(latitude: (lats.min()! + lats.max()!) / 2, longitude: (lons.min()! + lons.max()!) / 2)
-		region = MKCoordinateRegion(center: c, span: MKCoordinateSpan(latitudeDelta: max(0.05, (lats.max()! - lats.min()!) * 1.6), longitudeDelta: max(0.05, (lons.max()! - lons.min()!) * 1.6)))
+		let lat = max(0.03, (lats.max()! - lats.min()!) * 2.2)
+		let lon = max(lat * 1.2, (lons.max()! - lons.min()!) * 2.2)
+		let r = MKCoordinateRegion(center: c, span: MKCoordinateSpan(latitudeDelta: lat, longitudeDelta: lon))
+		if animated { withAnimation(.easeInOut(duration: 0.4)) { region = r } } else { region = r }
 	}
 }
 
