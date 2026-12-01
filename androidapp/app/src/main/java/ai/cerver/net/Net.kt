@@ -27,6 +27,7 @@ class App : Application() {
     override fun onCreate() {
         super.onCreate()
         Net.init(this)
+        AskComputer.init(this)
     }
 }
 
@@ -140,6 +141,7 @@ object Net {
                         prefs.edit().putString("api_key", token).apply()
                         _state.update { it.copy(signedIn = true, userCode = null, verifyUrl = null) }
                         startLoop()
+                        AskComputer.loadComputers()
                         return@launch
                     }
                     when (poll.optString("error")) {
@@ -267,6 +269,7 @@ object Net {
                 runCatching { Api.call("DELETE", "/v2/auth/keys/$key", key) }
             }
             prefs.edit().remove("api_key").remove("private_key").remove("node_id").apply()
+            AskComputer.newChat()
             _state.value = UiState(name = _state.value.name)
         }
     }

@@ -1,0 +1,180 @@
+package ai.cerver.net
+
+import android.content.Context
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
+
+// Ask a computer: type a request on the phone, and the coding agent on one of
+// your computers (Claude Code, or Codex if that's all it has) does it there,
+// with that computer's files and your own agent sign-in, then the answer comes
+// back here. Same path as ChatGPT's ask_agent: a Cerver session on that
+// computer, the request as its input, the transcript read until it's done.
+// Follow-ups go to the same session, so the agent keeps the conversation.
+
+data class PoolComputer(val id: String, val name: String, val online: Boolean, val agent: String?)
+
+data class Turn(val ask: String, val reply: String = "", val steps: Int = 0, val done: Boolean = false)
+
+data class AgentState(
+    val computers: List<PoolComputer> = emptyList(),
+    val pick: String? = null,             // compute id
+    val sessionId: String? = null,
+    val sessionOn: String? = null,        // compute id the session runs on
+    val turns: List<Turn> = emptyList(),
+    val sending: Boolean = false,
+    val error: String? = null,
+) {
+    val working get() = sending || turns.any { !it.done }
+    val picked get() = computers.firstOrNull { it.id == pick }
+}
+
+object AskComputer {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val _state = MutableStateFlow(AgentState())
+    val state: StateFlow<AgentState> = _state
+    private var watch: Job? = null
+    private lateinit var prefs: android.content.SharedPreferences
+
+    fun init(ctx: Context) {
+        prefs = ctx.getSharedPreferences("cerver", Context.MODE_PRIVATE)
+        val sid = prefs.getString("ask_session", null)
+        _state.value = AgentState(pick = prefs.getString("ask_pick", null), sessionId = sid, sessionOn = prefs.getString("ask_session_on", null))
+        if (sid != null) follow()
+    }
+
+    private fun key() = prefs.getString("api_key", null)
+
+    /** Your computers from the pool, with the agent each one can run. */
+    fun loadComputers() {
+        val key = key() ?: return
+        scope.launch {
+            runCatching {
+                val pool = Api.call("GET", "/v2/pool", key)
+                val list = mutableListOf<PoolComputer>()
+                val arr = pool.optJSONArray("computers") ?: JSONArray()
+                for (i in 0 until arr.length()) {
+                    val c = arr.getJSONObject(i)
+                    if (c.optString("kind") != "your machine") continue
+                    val agents = c.optJSONArray("coding_agents") ?: JSONArray()
+                    val have = (0 until agents.length()).map { agents.optString(it) }
+                    val agent = when { "claude" in have -> "claude"; "codex" in have -> "codex"; else -> null }
+                    list += PoolComputer(c.optString("ref"), c.optString("name"), c.optBoolean("online"), agent)
+                }
+                list.sortByDescending { it.online }
+                _state.update { s ->
+                    val keep = s.pick?.takeIf { p -> list.any { it.id == p } }
+                    s.copy(computers = list, pick = keep ?: list.firstOrNull { it.online && it.agent != null }?.id)
+                }
+            }.onFailure { e -> _state.update { it.copy(error = e.message) } }
+        }
+    }
+
+    fun choose(id: String) {
+        prefs.edit().putString("ask_pick", id).apply()
+        _state.update { it.copy(pick = id, error = null) }
+    }
+
+    /** Start over: the next request opens a new session. */
+    fun newChat() {
+        watch?.cancel()
+        prefs.edit().remove("ask_session").remove("ask_session_on").apply()
+        _state.update { it.copy(sessionId = null, sessionOn = null, turns = emptyList(), error = null, sending = false) }
+    }
+
+    fun send(text: String) {
+        val key = key() ?: return
+        val task = text.trim()
+        val s = _state.value
+        val comp = s.picked ?: return
+        if (task.isEmpty() || s.working) return
+        _state.update { it.copy(sending = true, error = null, turns = it.turns + Turn(task)) }
+        scope.launch {
+            try {
+                // A follow-up stays in the same conversation, unless you picked another computer.
+                var sid = s.sessionId?.takeIf { s.sessionOn == comp.id }
+                if (sid == null) {
+                    val created = Api.call(
+                        "POST", "/v2/sessions", key,
+                        JSONObject()
+                            .put("session_type", "coding").put("workload", "coding")
+                            .put("compute", JSONObject().put("compute_id", comp.id))
+                            .put("task", task)
+                            .put("session_name", task.lineSequence().first().take(48))
+                            .put("metadata", JSONObject().put("cli_tool", comp.agent ?: "claude").put("source", "cerver-android")),
+                    )
+                    sid = created.getString("session_id")
+                    prefs.edit().putString("ask_session", sid).putString("ask_session_on", comp.id).apply()
+                    _state.update { it.copy(sessionId = sid, sessionOn = comp.id, turns = listOf(Turn(task))) }
+                }
+                Api.call("POST", "/v2/sessions/$sid/input", key, JSONObject().put("content", task).put("role", "user"))
+                _state.update { it.copy(sending = false) }
+                follow()
+            } catch (e: Exception) {
+                _state.update { st -> st.copy(sending = false, error = e.message ?: "Couldn't reach the computer", turns = st.turns.dropLast(1)) }
+            }
+        }
+    }
+
+    /** Read the session until every request has its answer. */
+    private fun follow() {
+        watch?.cancel()
+        watch = scope.launch {
+            val started = System.currentTimeMillis()
+            var quietSince = System.currentTimeMillis()
+            var last = ""
+            while (true) {
+                val key = key() ?: return@launch
+                val sid = _state.value.sessionId ?: return@launch
+                val turns = runCatching { read(key, sid) }.getOrNull()
+                if (turns != null && turns.isNotEmpty()) {
+                    // Keep a request that was just sent and isn't in the transcript yet.
+                    val local = _state.value.turns
+                    val merged = if (local.size > turns.size) turns + local.drop(turns.size) else turns
+                    _state.update { it.copy(turns = merged) }
+                    val sig = merged.joinToString("|") { "${it.reply.length}:${it.steps}:${it.done}" }
+                    if (sig != last) { last = sig; quietSince = System.currentTimeMillis() }
+                    if (merged.all { it.done }) return@launch
+                    // Older relays don't mark the end: an answer that stays the same for a while is done.
+                    val tail = merged.last()
+                    if (merged.size == turns.size && tail.reply.isNotEmpty() && System.currentTimeMillis() - quietSince > 20_000) {
+                        _state.update { it.copy(turns = merged.map { t -> t.copy(done = true) }) }
+                        return@launch
+                    }
+                }
+                // Long jobs: keep checking, slower after a few minutes.
+                delay(if (System.currentTimeMillis() - started < 180_000) 3_000 else 10_000)
+            }
+        }
+    }
+
+    /** The transcript as request/answer pairs. */
+    private fun read(key: String, sid: String): List<Turn> {
+        val r = Api.call("GET", "/v2/sessions/$sid?since=0", key)
+        val tr = r.optJSONArray("transcript") ?: JSONArray()
+        val out = mutableListOf<Turn>()
+        for (i in 0 until tr.length()) {
+            val e = tr.optJSONObject(i) ?: continue
+            val role = e.optString("role")
+            val kind = e.optString("kind")
+            val content = e.opt("content")?.let { if (it is String) it else it.toString() } ?: ""
+            when {
+                role == "user" && content.isNotBlank() -> out += Turn(content)
+                out.isEmpty() -> {}
+                role == "assistant" && (kind == "text" || kind.isEmpty()) && content.isNotBlank() ->
+                    out[out.size - 1] = out.last().copy(reply = content)
+                role == "assistant" && kind == "tool_use" -> out[out.size - 1] = out.last().copy(steps = out.last().steps + 1)
+                kind == "session_completed" -> out[out.size - 1] = out.last().copy(done = true)
+            }
+        }
+        return out
+    }
+}

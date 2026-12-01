@@ -28,6 +28,13 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
@@ -96,7 +103,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        if (Net.state.value.signedIn) Net.refresh()
+        if (Net.state.value.signedIn) { Net.refresh(); AskComputer.loadComputers() }
         Updater.check()
     }
 
@@ -123,7 +130,7 @@ class MainActivity : ComponentActivity() {
                         when {
                             !s.signedIn && s.userCode != null -> Waiting(s)
                             !s.signedIn -> SignedOut(s)
-                            else -> { AskCards(s); SignedIn(s) }
+                            else -> { AskCards(s); AskAComputer(); SignedIn(s) }
                         }
                         s.error?.let { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 14.sp) }
                         UpdateFooter()
@@ -228,6 +235,73 @@ class MainActivity : ComponentActivity() {
                     TextButton(onClick = { Net.denyAsk(ask) }, enabled = a.sending == null) { Text("Deny") }
                 }
             }
+        }
+    }
+
+    // Ask a computer: the coding agent on one of your computers does the request there and answers here.
+    @Composable
+    private fun AskAComputer() {
+        val a by AskComputer.state.collectAsState()
+        var text by rememberSaveable { mutableStateOf("") }
+        val dim = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+        val green = MaterialTheme.colorScheme.primary
+        Column(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(MaterialTheme.colorScheme.surface).padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Ask your computers", fontSize = 20.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                if (a.turns.isNotEmpty() && !a.working) TextButton(onClick = { AskComputer.newChat() }) { Text("New chat") }
+            }
+            if (a.computers.isEmpty()) {
+                Text("Your computers show here once one is in your pool.", fontSize = 14.sp, color = dim)
+                TextButton(onClick = { AskComputer.loadComputers() }) { Text("Look again") }
+                return@Column
+            }
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                a.computers.forEach { c ->
+                    val on = c.id == a.pick
+                    val usable = c.online && c.agent != null
+                    Row(
+                        Modifier.clip(RoundedCornerShape(99.dp))
+                            .background(if (on) green.copy(alpha = 0.18f) else MaterialTheme.colorScheme.background)
+                            .clickable(enabled = usable && !a.working) { AskComputer.choose(c.id) }
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(Modifier.size(8.dp).clip(CircleShape).background(if (c.online) green else Color.Gray))
+                        Spacer(Modifier.size(6.dp))
+                        Text(c.name, fontSize = 14.sp, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (usable) MaterialTheme.colorScheme.onSurface else dim)
+                    }
+                }
+            }
+            a.picked?.let { c ->
+                Text("${if (c.agent == "codex") "Codex" else "Claude Code"} on ${c.name} does it there, with that computer's files, and answers here.",
+                    fontSize = 13.sp, color = dim)
+            }
+            a.turns.forEach { t ->
+                Text(t.ask, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(green.copy(alpha = 0.10f)).padding(12.dp))
+                if (t.reply.isNotEmpty()) SelectionContainer { Text(t.reply, fontSize = 15.sp) }
+                if (!t.done) Row(verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                    Spacer(Modifier.size(8.dp))
+                    Text(if (t.steps > 0) "Working on ${a.picked?.name ?: "it"} · ${t.steps} step${if (t.steps == 1) "" else "s"}" else "Starting on ${a.picked?.name ?: "your computer"}…",
+                        fontSize = 13.sp, color = dim)
+                }
+            }
+            OutlinedTextField(
+                value = text, onValueChange = { text = it },
+                modifier = Modifier.fillMaxWidth(), minLines = 2, maxLines = 6,
+                placeholder = { Text(if (a.turns.isEmpty()) "e.g. Are my tests passing in the web project?" else "Ask a follow-up") },
+            )
+            Button(
+                onClick = { AskComputer.send(text); text = "" },
+                enabled = text.isNotBlank() && !a.working && a.picked?.let { it.online && it.agent != null } == true,
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text(if (a.sending) "Sending…" else "Ask ${a.picked?.name ?: ""}".trim()) }
+            a.error?.let { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 13.sp) }
         }
     }
 
