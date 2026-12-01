@@ -39,6 +39,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -130,7 +132,17 @@ class MainActivity : ComponentActivity() {
                         when {
                             !s.signedIn && s.userCode != null -> Waiting(s)
                             !s.signedIn -> SignedOut(s)
-                            else -> { AskCards(s); AskAComputer(); SignedIn(s) }
+                            else -> {
+                                // Two tabs: talking to a computer, and the network itself.
+                                // What a computer asks of this phone shows on both.
+                                var tab by rememberSaveable { mutableStateOf(0) }
+                                TabRow(selectedTabIndex = tab, containerColor = Color.Transparent) {
+                                    Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("Chat", fontSize = 16.sp) })
+                                    Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text(if (s.connected) "Network" else "Network · off", fontSize = 16.sp) })
+                                }
+                                AskCards(s)
+                                if (tab == 0) AskAComputer() else SignedIn(s)
+                            }
                         }
                         s.error?.let { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 14.sp) }
                         UpdateFooter()
