@@ -28,10 +28,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -251,69 +253,54 @@ class MainActivity : ComponentActivity() {
     }
 
     // Ask a computer: the coding agent on one of your computers does the request there and answers here.
+    // Kept quiet: one line to type in, the computer as a small picker, the conversation only once there is one.
     @Composable
     private fun AskAComputer() {
         val a by AskComputer.state.collectAsState()
         var text by rememberSaveable { mutableStateOf("") }
-        val dim = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
-        val green = MaterialTheme.colorScheme.primary
-        Column(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(MaterialTheme.colorScheme.surface).padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Ask your computers", fontSize = 20.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                if (a.turns.isNotEmpty() && !a.working) TextButton(onClick = { AskComputer.newChat() }) { Text("New chat") }
-            }
-            if (a.computers.isEmpty()) {
-                Text("Your computers show here once one is in your pool.", fontSize = 14.sp, color = dim)
-                TextButton(onClick = { AskComputer.loadComputers() }) { Text("Look again") }
-                return@Column
-            }
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                a.computers.forEach { c ->
-                    val on = c.id == a.pick
-                    val usable = c.online && c.agent != null
-                    Row(
-                        Modifier.clip(RoundedCornerShape(99.dp))
-                            .background(if (on) green.copy(alpha = 0.18f) else MaterialTheme.colorScheme.background)
-                            .clickable(enabled = usable && !a.working) { AskComputer.choose(c.id) }
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Box(Modifier.size(8.dp).clip(CircleShape).background(if (c.online) green else Color.Gray))
-                        Spacer(Modifier.size(6.dp))
-                        Text(c.name, fontSize = 14.sp, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
-                            color = if (usable) MaterialTheme.colorScheme.onSurface else dim)
-                    }
-                }
-            }
-            a.picked?.let { c ->
-                Text("${if (c.agent == "codex") "Codex" else "Claude Code"} on ${c.name} does it there, with that computer's files, and answers here.",
-                    fontSize = 13.sp, color = dim)
-            }
+        var menu by remember { mutableStateOf(false) }
+        val dim = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)
+        val usable = a.computers.filter { it.online && it.agent != null }
+        if (usable.isEmpty() && a.turns.isEmpty()) return
+        val c = a.picked
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             a.turns.forEach { t ->
-                Text(t.ask, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(green.copy(alpha = 0.10f)).padding(12.dp))
+                Text(t.ask, fontSize = 14.sp, color = dim)
                 if (t.reply.isNotEmpty()) SelectionContainer { Text(t.reply, fontSize = 15.sp) }
                 if (!t.done) Row(verticalAlignment = Alignment.CenterVertically) {
-                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                    CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.5.dp)
                     Spacer(Modifier.size(8.dp))
-                    Text(if (t.steps > 0) "Working on ${a.picked?.name ?: "it"} · ${t.steps} step${if (t.steps == 1) "" else "s"}" else "Starting on ${a.picked?.name ?: "your computer"}…",
-                        fontSize = 13.sp, color = dim)
+                    Text(if (t.steps > 0) "working · ${t.steps}" else "starting…", fontSize = 12.sp, color = dim)
                 }
             }
             OutlinedTextField(
                 value = text, onValueChange = { text = it },
-                modifier = Modifier.fillMaxWidth(), minLines = 2, maxLines = 6,
-                placeholder = { Text(if (a.turns.isEmpty()) "e.g. Are my tests passing in the web project?" else "Ask a follow-up") },
+                modifier = Modifier.fillMaxWidth(), maxLines = 4,
+                shape = RoundedCornerShape(14.dp),
+                textStyle = androidx.compose.ui.text.TextStyle(fontSize = 15.sp),
+                placeholder = { Text(if (a.turns.isEmpty()) "Ask ${c?.name ?: "your computer"}…" else "Follow up…", fontSize = 15.sp, color = dim) },
+                trailingIcon = {
+                    if (text.isNotBlank()) TextButton(
+                        onClick = { AskComputer.send(text); text = "" },
+                        enabled = !a.working && c?.let { it.online && it.agent != null } == true,
+                    ) { Text("Ask") }
+                },
             )
-            Button(
-                onClick = { AskComputer.send(text); text = "" },
-                enabled = text.isNotBlank() && !a.working && a.picked?.let { it.online && it.agent != null } == true,
-                modifier = Modifier.fillMaxWidth(),
-            ) { Text(if (a.sending) "Sending…" else "Ask ${a.picked?.name ?: ""}".trim()) }
-            a.error?.let { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 13.sp) }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box {
+                    Text("on ${c?.name ?: "…"} ▾", fontSize = 12.sp, color = dim,
+                        modifier = Modifier.clickable(enabled = !a.working) { menu = true }.padding(vertical = 2.dp))
+                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                        usable.forEach { u ->
+                            DropdownMenuItem(text = { Text(u.name) }, onClick = { AskComputer.choose(u.id); menu = false })
+                        }
+                    }
+                }
+                Spacer(Modifier.weight(1f))
+                if (a.turns.isNotEmpty() && !a.working)
+                    Text("Clear", fontSize = 12.sp, color = dim, modifier = Modifier.clickable { AskComputer.newChat() }.padding(vertical = 2.dp))
+            }
+            a.error?.let { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 12.sp) }
         }
     }
 
