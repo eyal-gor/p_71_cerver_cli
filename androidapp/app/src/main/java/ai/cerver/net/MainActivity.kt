@@ -36,6 +36,9 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.gestures.draggable
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.runtime.mutableStateOf
@@ -312,12 +315,31 @@ class MainActivity : ComponentActivity() {
         val a by AskComputer.state.collectAsState()
         var text by rememberSaveable { mutableStateOf("") }
         var menu by remember { mutableStateOf(false) }
-        var open by rememberSaveable { mutableStateOf(true) }
         val dim = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)
         val usable = a.computers.filter { it.online && it.agent != null }
         if (usable.isEmpty() && a.turns.isEmpty()) return
         val c = a.picked
         val thread = rememberScrollState()
+        // The drawer: the conversation area's height, dragged by the handle.
+        // It rests folded (0), half open, or fully open.
+        val maxDp = LocalConfiguration.current.screenHeightDp * 0.72f
+        val stops = listOf(0f, maxDp * 0.45f, maxDp)
+        val drawer = remember { androidx.compose.animation.core.Animatable(stops[1]) }
+        val scope = androidx.compose.runtime.rememberCoroutineScope()
+        val density = androidx.compose.ui.platform.LocalDensity.current
+        fun snap(to: Float) = scope.launch { drawer.animateTo(to.coerceIn(0f, maxDp)) }
+        fun settle(velocityDp: Float) {
+            val h = drawer.value
+            val target = when {
+                velocityDp > 800 -> stops.lastOrNull { it < h - 1 } ?: 0f      // flung down: fold a step
+                velocityDp < -800 -> stops.firstOrNull { it > h + 1 } ?: maxDp // flung up: open a step
+                else -> stops.minByOrNull { kotlin.math.abs(it - h) } ?: 0f
+            }
+            snap(target)
+        }
+        val open = drawer.value > 1f
+        // A new question opens the drawer if it was folded.
+        LaunchedEffect(a.turns.size) { if (a.turns.isNotEmpty() && drawer.value < stops[1]) drawer.animateTo(stops[1]) }
         LaunchedEffect(a.turns.size, a.turns.lastOrNull()?.reply?.length, open) { thread.animateScrollTo(thread.maxValue) }
         Column(
             Modifier.fillMaxWidth().imePadding()
@@ -327,14 +349,30 @@ class MainActivity : ComponentActivity() {
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             if (a.turns.isNotEmpty()) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(if (open) "Hide" else (a.turns.last().reply.ifEmpty { a.turns.last().ask }).lineSequence().first().take(60),
-                        fontSize = 12.sp, color = dim, maxLines = 1,
-                        modifier = Modifier.weight(1f).clickable { open = !open }.padding(vertical = 4.dp))
-                    if (!a.working) Text("Clear", fontSize = 12.sp, color = dim, modifier = Modifier.clickable { AskComputer.newChat() }.padding(4.dp))
+                // The handle: drag up to open, down to fold; tap to toggle.
+                Column(
+                    Modifier.fillMaxWidth()
+                        .draggable(
+                            orientation = androidx.compose.foundation.gestures.Orientation.Vertical,
+                            state = androidx.compose.foundation.gestures.rememberDraggableState { px ->
+                                val dDp = with(density) { px.toDp().value }
+                                scope.launch { drawer.snapTo((drawer.value - dDp).coerceIn(0f, maxDp)) }
+                            },
+                            onDragStopped = { v -> settle(with(density) { v.toDp().value }) },
+                        )
+                        .clickable { snap(if (open) 0f else stops[1]) },
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Box(Modifier.padding(top = 2.dp, bottom = 6.dp).size(width = 36.dp, height = 4.dp).clip(RoundedCornerShape(2.dp)).background(dim.copy(alpha = 0.35f)))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(if (open) "${a.turns.size} question${if (a.turns.size == 1) "" else "s"} · on ${c?.name ?: "your computer"}"
+                            else (a.turns.last().reply.ifEmpty { a.turns.last().ask }).lineSequence().first().take(60),
+                            fontSize = 12.sp, color = dim, maxLines = 1, modifier = Modifier.weight(1f))
+                        if (!a.working) Text("Clear", fontSize = 12.sp, color = dim, modifier = Modifier.clickable { AskComputer.newChat() }.padding(4.dp))
+                    }
                 }
                 if (open) Column(
-                    Modifier.fillMaxWidth().heightIn(max = (LocalConfiguration.current.screenHeightDp * 0.5f).dp).verticalScroll(thread),
+                    Modifier.fillMaxWidth().height(drawer.value.dp).verticalScroll(thread),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     a.turns.forEach { t ->
@@ -357,12 +395,12 @@ class MainActivity : ComponentActivity() {
                     placeholder = { Text(if (a.turns.isEmpty()) "Ask ${c?.name ?: "your computer"}…" else "Follow up…", fontSize = 15.sp, color = dim) },
                     keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Send),
                     keyboardActions = androidx.compose.foundation.text.KeyboardActions(onSend = {
-                        if (text.isNotBlank() && !a.sending && c != null) { AskComputer.send(text); text = ""; open = true }
+                        if (text.isNotBlank() && !a.sending && c != null) { AskComputer.send(text); text = "" }
                     }),
                 )
                 Spacer(Modifier.size(8.dp))
                 Button(
-                    onClick = { AskComputer.send(text); text = ""; open = true },
+                    onClick = { AskComputer.send(text); text = "" },
                     enabled = text.isNotBlank() && !a.sending && c?.let { it.online && it.agent != null } == true,
                 ) { Text(if (a.sending) "…" else "Ask") }
             }
