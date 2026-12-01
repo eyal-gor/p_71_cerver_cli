@@ -197,11 +197,39 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun UpdateFooter() {
         val u by Updater.state.collectAsState()
+        var feedback by remember { mutableStateOf(false) }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Cerver ${Updater.current}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f))
             TextButton(onClick = { Updater.check(quiet = false) }) { Text("Check for updates", fontSize = 12.sp) }
+            if (Net.state.value.signedIn) TextButton(onClick = { feedback = true }) { Text("Send feedback", fontSize = 12.sp) }
         }
+        if (feedback) FeedbackDialog { feedback = false }
         u.message?.let { Text(it, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)) }
+    }
+
+    // Feedback: whatever you type goes to the Cerver team by email, with your
+    // account's email as the reply address.
+    @Composable
+    private fun FeedbackDialog(close: () -> Unit) {
+        var text by rememberSaveable { mutableStateOf("") }
+        val f by Feedback.state.collectAsState()
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { if (!f.sending) { Feedback.reset(); close() } },
+            title = { Text(if (f.sent) "Thanks" else "Send feedback") },
+            text = {
+                if (f.sent) Text("It went straight to the team. We'll answer by email.")
+                else Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("What works, what doesn't, what you wish it did.", fontSize = 14.sp)
+                    OutlinedTextField(value = text, onValueChange = { text = it }, minLines = 4, maxLines = 10, modifier = Modifier.fillMaxWidth())
+                    f.error?.let { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 12.sp) }
+                }
+            },
+            confirmButton = {
+                if (f.sent) TextButton(onClick = { Feedback.reset(); close() }) { Text("Done") }
+                else Button(onClick = { Feedback.send(text) }, enabled = text.isNotBlank() && !f.sending) { Text(if (f.sending) "Sending…" else "Send") }
+            },
+            dismissButton = { if (!f.sent) TextButton(onClick = { Feedback.reset(); close() }, enabled = !f.sending) { Text("Cancel") } },
+        )
     }
 
     @Composable
@@ -327,13 +355,16 @@ class MainActivity : ComponentActivity() {
                     shape = RoundedCornerShape(14.dp),
                     textStyle = androidx.compose.ui.text.TextStyle(fontSize = 15.sp),
                     placeholder = { Text(if (a.turns.isEmpty()) "Ask ${c?.name ?: "your computer"}…" else "Follow up…", fontSize = 15.sp, color = dim) },
-                    trailingIcon = {
-                        if (text.isNotBlank()) TextButton(
-                            onClick = { AskComputer.send(text); text = ""; open = true },
-                            enabled = !a.working && c?.let { it.online && it.agent != null } == true,
-                        ) { Text("Ask") }
-                    },
+                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Send),
+                    keyboardActions = androidx.compose.foundation.text.KeyboardActions(onSend = {
+                        if (text.isNotBlank() && !a.sending && c != null) { AskComputer.send(text); text = ""; open = true }
+                    }),
                 )
+                Spacer(Modifier.size(8.dp))
+                Button(
+                    onClick = { AskComputer.send(text); text = ""; open = true },
+                    enabled = text.isNotBlank() && !a.sending && c?.let { it.online && it.agent != null } == true,
+                ) { Text(if (a.sending) "…" else "Ask") }
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box {
@@ -346,8 +377,8 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 Spacer(Modifier.weight(1f))
-                a.error?.let { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 12.sp, maxLines = 1) }
             }
+            a.error?.let { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 12.sp) }
         }
     }
 

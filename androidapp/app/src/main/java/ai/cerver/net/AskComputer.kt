@@ -22,7 +22,9 @@ import org.json.JSONObject
 
 data class PoolComputer(val id: String, val name: String, val online: Boolean, val agent: String?)
 
-data class Turn(val ask: String, val reply: String = "", val steps: Int = 0, val done: Boolean = false)
+// ended = the computer said the run is over. The answer text can land a moment
+// after that marker, so a turn is done only with its answer (or 20 s after the end).
+data class Turn(val ask: String, val reply: String = "", val steps: Int = 0, val ended: Boolean = false, val done: Boolean = false)
 
 data class AgentState(
     val computers: List<PoolComputer> = emptyList(),
@@ -95,7 +97,7 @@ object AskComputer {
         val task = text.trim()
         val s = _state.value
         val comp = s.picked ?: return
-        if (task.isEmpty() || s.working) return
+        if (task.isEmpty() || s.sending) return
         _state.update { it.copy(sending = true, error = null, turns = it.turns + Turn(task)) }
         scope.launch {
             try {
@@ -130,8 +132,9 @@ object AskComputer {
         watch = scope.launch {
             val started = System.currentTimeMillis()
             var quietSince = System.currentTimeMillis()
+            var endedSince = 0L
             var last = ""
-            while (true) {
+            while (System.currentTimeMillis() - started < 30 * 60_000) {
                 val key = key() ?: return@launch
                 val sid = _state.value.sessionId ?: return@launch
                 val turns = runCatching { read(key, sid) }.getOrNull()
@@ -143,9 +146,18 @@ object AskComputer {
                     val sig = merged.joinToString("|") { "${it.reply.length}:${it.steps}:${it.done}" }
                     if (sig != last) { last = sig; quietSince = System.currentTimeMillis() }
                     if (merged.all { it.done }) return@launch
-                    // Older relays don't mark the end: an answer that stays the same for a while is done.
                     val tail = merged.last()
-                    if (merged.size == turns.size && tail.reply.isNotEmpty() && System.currentTimeMillis() - quietSince > 20_000) {
+                    val now = System.currentTimeMillis()
+                    // Ended without an answer text: wait 20 s for it, then stop waiting.
+                    if (merged.size == turns.size && merged.all { it.ended }) {
+                        if (endedSince == 0L) endedSince = now
+                        if (now - endedSince > 20_000) {
+                            _state.update { it.copy(turns = merged.map { t -> t.copy(done = true, reply = t.reply.ifEmpty { "(No answer text came back. The computer finished; ask again or check it.)" }) }) }
+                            return@launch
+                        }
+                    }
+                    // Older relays don't mark the end: an answer that stays the same for a while is done.
+                    if (merged.size == turns.size && tail.reply.isNotEmpty() && now - quietSince > 20_000) {
                         _state.update { it.copy(turns = merged.map { t -> t.copy(done = true) }) }
                         return@launch
                     }
@@ -153,6 +165,8 @@ object AskComputer {
                 // Long jobs: keep checking, slower after a few minutes.
                 delay(if (System.currentTimeMillis() - started < 180_000) 3_000 else 10_000)
             }
+            // Half an hour with no end: stop spinning.
+            _state.update { it.copy(turns = it.turns.map { t -> t.copy(done = true) }) }
         }
     }
 
@@ -172,9 +186,9 @@ object AskComputer {
                 role == "assistant" && (kind == "text" || kind.isEmpty()) && content.isNotBlank() ->
                     out[out.size - 1] = out.last().copy(reply = content)
                 role == "assistant" && kind == "tool_use" -> out[out.size - 1] = out.last().copy(steps = out.last().steps + 1)
-                kind == "session_completed" -> out[out.size - 1] = out.last().copy(done = true)
+                kind == "session_completed" -> out[out.size - 1] = out.last().copy(ended = true)
             }
         }
-        return out
+        return out.map { it.copy(done = it.ended && it.reply.isNotEmpty()) }
     }
 }

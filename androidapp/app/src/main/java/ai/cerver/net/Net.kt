@@ -29,6 +29,7 @@ class App : Application() {
         Net.init(this)
         AskComputer.init(this)
         Locator.init(this)
+        Feedback.init(this)
     }
 }
 
