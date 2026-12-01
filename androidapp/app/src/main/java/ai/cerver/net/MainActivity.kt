@@ -34,6 +34,10 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -41,8 +45,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -82,6 +84,13 @@ class MainActivity : ComponentActivity() {
         answering?.let { a -> if (uris.isNotEmpty()) Net.sendAsk(a, uris.take(a.max)) }
     }
     private val askNotify = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    private val askLocation = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { Locator.refresh() }
+    private val askBackground = registerForActivityResult(ActivityResultContracts.RequestPermission()) { Locator.refresh() }
+
+    // Android 11+: "Allow all the time" is a separate step, on its own settings screen.
+    private fun askBackgroundLocation() {
+        if (android.os.Build.VERSION.SDK_INT >= 29) askBackground.launch(android.Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+    }
 
     private fun choose(a: Ask) {
         answering = a
@@ -109,6 +118,7 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         Connection.appVisible = true
         Connection.clear(this)
+        Locator.refresh()
         if (Net.state.value.signedIn) { Net.refresh(); AskComputer.loadComputers() }
         Updater.check()
     }
@@ -144,29 +154,24 @@ class MainActivity : ComponentActivity() {
             ) {
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                     val s by Net.state.collectAsState()
-                    Column(
-                        Modifier.safeDrawingPadding().verticalScroll(rememberScrollState()).padding(20.dp),
-                        verticalArrangement = Arrangement.spacedBy(16.dp),
-                    ) {
-                        Text("Cerver", fontSize = 30.sp, fontWeight = FontWeight.ExtraBold)
-                        UpdateBar()
-                        when {
-                            !s.signedIn && s.userCode != null -> Waiting(s)
-                            !s.signedIn -> SignedOut(s)
-                            else -> {
-                                // Two tabs: talking to a computer, and the network itself.
-                                // What a computer asks of this phone shows on both.
-                                var tab by rememberSaveable { mutableStateOf(0) }
-                                TabRow(selectedTabIndex = tab, containerColor = Color.Transparent) {
-                                    Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("Chat", fontSize = 16.sp) })
-                                    Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text(if (s.connected) "Network" else "Network · off", fontSize = 16.sp) })
-                                }
-                                AskCards(s)
-                                if (tab == 0) AskAComputer() else SignedIn(s)
+                    // The network scrolls on top; the chat is a bar at the bottom that
+                    // grows upward as the conversation fills, and folds back down.
+                    Column(Modifier.fillMaxSize().safeDrawingPadding()) {
+                        Column(
+                            Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(20.dp),
+                            verticalArrangement = Arrangement.spacedBy(16.dp),
+                        ) {
+                            Text("Cerver", fontSize = 30.sp, fontWeight = FontWeight.ExtraBold)
+                            UpdateBar()
+                            when {
+                                !s.signedIn && s.userCode != null -> Waiting(s)
+                                !s.signedIn -> SignedOut(s)
+                                else -> { AskCards(s); LocationCard(); SignedIn(s) }
                             }
+                            s.error?.let { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 14.sp) }
+                            UpdateFooter()
                         }
-                        s.error?.let { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 14.sp) }
-                        UpdateFooter()
+                        if (s.signedIn) ChatBar()
                     }
                 }
             }
@@ -271,40 +276,65 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    // Ask a computer: the coding agent on one of your computers does the request there and answers here.
-    // Kept quiet: one line to type in, the computer as a small picker, the conversation only once there is one.
+    // The chat bar: ask one of your computers. Claude Code (or Codex) on it does
+    // the request there and the answer comes back here. One line at rest; the
+    // conversation grows upward from it, up to about half the screen.
     @Composable
-    private fun AskAComputer() {
+    private fun ChatBar() {
         val a by AskComputer.state.collectAsState()
         var text by rememberSaveable { mutableStateOf("") }
         var menu by remember { mutableStateOf(false) }
+        var open by rememberSaveable { mutableStateOf(true) }
         val dim = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)
         val usable = a.computers.filter { it.online && it.agent != null }
         if (usable.isEmpty() && a.turns.isEmpty()) return
         val c = a.picked
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            a.turns.forEach { t ->
-                Text(t.ask, fontSize = 14.sp, color = dim)
-                if (t.reply.isNotEmpty()) SelectionContainer { Text(t.reply, fontSize = 15.sp) }
-                if (!t.done) Row(verticalAlignment = Alignment.CenterVertically) {
-                    CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.5.dp)
-                    Spacer(Modifier.size(8.dp))
-                    Text(if (t.steps > 0) "working · ${t.steps}" else "starting…", fontSize = 12.sp, color = dim)
+        val thread = rememberScrollState()
+        LaunchedEffect(a.turns.size, a.turns.lastOrNull()?.reply?.length, open) { thread.animateScrollTo(thread.maxValue) }
+        Column(
+            Modifier.fillMaxWidth().imePadding()
+                .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
+                .background(MaterialTheme.colorScheme.surface)
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (a.turns.isNotEmpty()) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(if (open) "Hide" else (a.turns.last().reply.ifEmpty { a.turns.last().ask }).lineSequence().first().take(60),
+                        fontSize = 12.sp, color = dim, maxLines = 1,
+                        modifier = Modifier.weight(1f).clickable { open = !open }.padding(vertical = 4.dp))
+                    if (!a.working) Text("Clear", fontSize = 12.sp, color = dim, modifier = Modifier.clickable { AskComputer.newChat() }.padding(4.dp))
+                }
+                if (open) Column(
+                    Modifier.fillMaxWidth().heightIn(max = (LocalConfiguration.current.screenHeightDp * 0.5f).dp).verticalScroll(thread),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    a.turns.forEach { t ->
+                        Text(t.ask, fontSize = 14.sp, color = dim)
+                        if (t.reply.isNotEmpty()) SelectionContainer { Text(t.reply, fontSize = 15.sp) }
+                        if (!t.done) Row(verticalAlignment = Alignment.CenterVertically) {
+                            CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.5.dp)
+                            Spacer(Modifier.size(8.dp))
+                            Text(if (t.steps > 0) "working · ${t.steps}" else "starting…", fontSize = 12.sp, color = dim)
+                        }
+                    }
                 }
             }
-            OutlinedTextField(
-                value = text, onValueChange = { text = it },
-                modifier = Modifier.fillMaxWidth(), maxLines = 4,
-                shape = RoundedCornerShape(14.dp),
-                textStyle = androidx.compose.ui.text.TextStyle(fontSize = 15.sp),
-                placeholder = { Text(if (a.turns.isEmpty()) "Ask ${c?.name ?: "your computer"}…" else "Follow up…", fontSize = 15.sp, color = dim) },
-                trailingIcon = {
-                    if (text.isNotBlank()) TextButton(
-                        onClick = { AskComputer.send(text); text = "" },
-                        enabled = !a.working && c?.let { it.online && it.agent != null } == true,
-                    ) { Text("Ask") }
-                },
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(
+                    value = text, onValueChange = { text = it },
+                    modifier = Modifier.weight(1f), maxLines = 4,
+                    shape = RoundedCornerShape(14.dp),
+                    textStyle = androidx.compose.ui.text.TextStyle(fontSize = 15.sp),
+                    placeholder = { Text(if (a.turns.isEmpty()) "Ask ${c?.name ?: "your computer"}…" else "Follow up…", fontSize = 15.sp, color = dim) },
+                    trailingIcon = {
+                        if (text.isNotBlank()) TextButton(
+                            onClick = { AskComputer.send(text); text = ""; open = true },
+                            enabled = !a.working && c?.let { it.online && it.agent != null } == true,
+                        ) { Text("Ask") }
+                    },
+                )
+            }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box {
                     Text("on ${c?.name ?: "…"} ▾", fontSize = 12.sp, color = dim,
@@ -316,10 +346,34 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 Spacer(Modifier.weight(1f))
-                if (a.turns.isNotEmpty() && !a.working)
-                    Text("Clear", fontSize = 12.sp, color = dim, modifier = Modifier.clickable { AskComputer.newChat() }.padding(vertical = 2.dp))
+                a.error?.let { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 12.sp, maxLines = 1) }
             }
-            a.error?.let { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 12.sp) }
+        }
+    }
+
+    // Location add-on: the owner asked (from the Mac app) to see where this phone is.
+    // Until Android has given permission, this card asks; then it's a quiet line.
+    @Composable
+    private fun LocationCard() {
+        val l by Locator.state.collectAsState()
+        if (!l.wanted) return
+        val dim = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+        if (l.granted) {
+            Text(l.lastSent?.let { "Sharing this phone's location with your Cerver account · sent $it" } ?: "Sharing this phone's location with your Cerver account",
+                fontSize = 12.sp, color = dim)
+            if (!l.background) TextButton(onClick = { askBackgroundLocation() }) { Text("Also when Cerver is closed", fontSize = 13.sp) }
+            return
+        }
+        Column(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(MaterialTheme.colorScheme.surface).padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text("See this phone on your map", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            Text("Location is on for this phone in your Cerver account. Allow it, and the phone's place shows in the Mac app. Only your account sees it; switch it off there anytime.",
+                fontSize = 14.sp, color = dim)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = { askLocation.launch(arrayOf(android.Manifest.permission.ACCESS_FINE_LOCATION, android.Manifest.permission.ACCESS_COARSE_LOCATION)) }) { Text("Allow location") }
+            }
         }
     }
 

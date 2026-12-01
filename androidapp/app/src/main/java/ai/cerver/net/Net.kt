@@ -28,6 +28,7 @@ class App : Application() {
         super.onCreate()
         Net.init(this)
         AskComputer.init(this)
+        Locator.init(this)
     }
 }
 
@@ -221,6 +222,9 @@ object Net {
                     _state.update { it.copy(error = e.message) }
                 }
                 pollAsks()
+                val key = prefs.getString("api_key", null)
+                val node = prefs.getString("node_id", null)
+                if (key != null && node != null) runCatching { Locator.tick(key, node) }
                 delay(if (_state.value.connected) 3_000 else 15_000)
             }
         }
