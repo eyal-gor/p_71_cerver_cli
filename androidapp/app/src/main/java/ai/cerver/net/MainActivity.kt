@@ -324,7 +324,7 @@ class MainActivity : ComponentActivity() {
         // It rests folded (0), half open, or fully open.
         val maxDp = LocalConfiguration.current.screenHeightDp * 0.72f
         val stops = listOf(0f, maxDp * 0.45f, maxDp)
-        val drawer = remember { androidx.compose.animation.core.Animatable(stops[1]) }
+        val drawer = remember { androidx.compose.animation.core.Animatable(if (a.turns.isEmpty()) 0f else stops[1]) }
         val scope = androidx.compose.runtime.rememberCoroutineScope()
         val density = androidx.compose.ui.platform.LocalDensity.current
         fun snap(to: Float) = scope.launch { drawer.animateTo(to.coerceIn(0f, maxDp)) }
@@ -348,8 +348,8 @@ class MainActivity : ComponentActivity() {
                 .padding(horizontal = 16.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            if (a.turns.isNotEmpty()) {
-                // The handle: drag up to open, down to fold; tap to toggle.
+            run {
+                // The handle, always there: drag up to open, down to fold; tap to toggle.
                 Column(
                     Modifier.fillMaxWidth()
                         .draggable(
@@ -365,16 +365,26 @@ class MainActivity : ComponentActivity() {
                 ) {
                     Box(Modifier.padding(top = 2.dp, bottom = 6.dp).size(width = 36.dp, height = 4.dp).clip(RoundedCornerShape(2.dp)).background(dim.copy(alpha = 0.35f)))
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(if (open) "${a.turns.size} question${if (a.turns.size == 1) "" else "s"} · on ${c?.name ?: "your computer"}"
-                            else (a.turns.last().reply.ifEmpty { a.turns.last().ask }).lineSequence().first().take(60),
+                        Text(when {
+                                a.turns.isEmpty() -> if (open) "Ask ${c?.name ?: "your computer"} to do something" else "Ask your computers"
+                                open -> "${a.turns.size} question${if (a.turns.size == 1) "" else "s"} · on ${c?.name ?: "your computer"}"
+                                else -> (a.turns.last().reply.ifEmpty { a.turns.last().ask }).lineSequence().first().take(60)
+                            },
                             fontSize = 12.sp, color = dim, maxLines = 1, modifier = Modifier.weight(1f))
-                        if (!a.working) Text("Clear", fontSize = 12.sp, color = dim, modifier = Modifier.clickable { AskComputer.newChat() }.padding(4.dp))
+                        if (!a.working && a.turns.isNotEmpty()) Text("Clear", fontSize = 12.sp, color = dim, modifier = Modifier.clickable { AskComputer.newChat() }.padding(4.dp))
                     }
                 }
                 if (open) Column(
                     Modifier.fillMaxWidth().height(drawer.value.dp).verticalScroll(thread),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    if (a.turns.isEmpty()) {
+                        Text("It runs on that computer, with its files, and the answer comes back here. Try:", fontSize = 13.sp, color = dim)
+                        listOf("How much free disk space is left?", "Are my tests passing in the web project?", "What's using the most memory right now?", "Summarize what changed in my repos today").forEach { ex ->
+                            Text(ex, fontSize = 14.sp,
+                                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(dim.copy(alpha = 0.08f)).clickable { text = ex }.padding(10.dp))
+                        }
+                    }
                     a.turns.forEach { t ->
                         Text(t.ask, fontSize = 14.sp, color = dim)
                         if (t.reply.isNotEmpty()) SelectionContainer { Text(t.reply, fontSize = 15.sp) }
