@@ -246,9 +246,15 @@ object Net {
         app.startService(Intent(app, CerverVpn::class.java).setAction(CerverVpn.STOP))
     }
 
-    internal fun engineStarted() = _state.update { it.copy(connected = true, busy = false, error = null) }
-    internal fun engineFailed(msg: String) = _state.update { it.copy(connected = false, busy = false, error = msg) }
-    internal fun engineStopped() = _state.update { it.copy(connected = false, busy = false) }
+    internal fun engineStarted() { _state.update { it.copy(connected = true, busy = false, error = null) }; Connection.clear(app) }
+    internal fun engineFailed(msg: String) { _state.update { it.copy(connected = false, busy = false, error = msg) }; offNotice() }
+    internal fun engineStopped() { _state.update { it.copy(connected = false, busy = false) }; offNotice() }
+
+    /** Off while signed in and the app isn't on screen: say so, with a Connect button. */
+    internal fun offNotice() {
+        val s = _state.value
+        if (s.signedIn && !s.connected && !Connection.appVisible) Connection.showOff(app)
+    }
 
     fun refresh() {
         scope.launch {
@@ -270,6 +276,7 @@ object Net {
             }
             prefs.edit().remove("api_key").remove("private_key").remove("node_id").apply()
             AskComputer.newChat()
+            Connection.clear(app)
             _state.value = UiState(name = _state.value.name)
         }
     }

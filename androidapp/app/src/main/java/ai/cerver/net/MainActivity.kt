@@ -107,12 +107,31 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        Connection.appVisible = true
+        Connection.clear(this)
         if (Net.state.value.signedIn) { Net.refresh(); AskComputer.loadComputers() }
         Updater.check()
     }
 
+    override fun onPause() {
+        super.onPause()
+        Connection.appVisible = false
+        Net.offNotice()
+    }
+
+    // From the notification's Connect button when Android still needs its OK for the VPN.
+    private fun connectFrom(i: Intent?) {
+        if (i?.getBooleanExtra("connect", false) == true) { i.removeExtra("connect"); turnOn() }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        connectFrom(intent)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        connectFrom(intent)
         enableEdgeToEdge()
         if (android.os.Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
