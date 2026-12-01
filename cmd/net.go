@@ -8,9 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
-	"os/exec"
 	"os/signal"
-	"os/user"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -19,7 +17,6 @@ import (
 	"time"
 
 	"golang.zx2c4.com/wireguard/device"
-	"golang.zx2c4.com/wireguard/tun"
 
 	"github.com/eyal-gor/p_71_cerver_cli/internal/gateway"
 	"github.com/eyal-gor/p_71_cerver_cli/internal/infisical"
@@ -49,6 +46,8 @@ func Net(args []string) error {
 		return netInstall(args)
 	case "uninstall":
 		return netUninstall()
+	case "service":
+		return netService(args) // what the Windows service runs
 	case "phone":
 		return netPhone(args)
 	case "share":
@@ -97,7 +96,7 @@ func netStatus() error {
 		return err
 	}
 	if len(out.Nodes) == 0 {
-		fmt.Println("No devices in your network yet. On each one: sudo cerver net up")
+		fmt.Println("No devices in your network yet. On each one: " + netAdminCmd("net up"))
 		return nil
 	}
 	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
@@ -130,28 +129,35 @@ func netRemove(id string) error {
 }
 
 func netUp(args []string) error {
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+	return netRun(ctx, args)
+}
+
+// netRun keeps this device on the network until ctx ends (Ctrl-C, or the
+// service manager stopping it) or the program updated itself.
+func netRun(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("net up", flag.ContinueOnError)
 	host, _ := os.Hostname()
 	name := fs.String("name", strings.TrimSuffix(host, ".local"), "This device's name in your network")
+	homeDir := fs.String("home", "", "Whose ~/.cerver to use (the Windows service runs as the system)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
-		return fmt.Errorf("cerver net runs on macOS and Linux for now")
+	if !netSupported() {
+		return fmt.Errorf("cerver net runs on macOS, Linux and Windows")
 	}
-	if os.Geteuid() != 0 {
-		return fmt.Errorf("making a network interface needs admin rights: sudo cerver net up")
+	if !netIsAdmin() {
+		return fmt.Errorf("making a network interface needs admin rights: %s", netAdminCmd("net up"))
 	}
-	// Under sudo, keep using the person's own ~/.cerver (key and credentials).
-	if su := os.Getenv("SUDO_USER"); su != "" {
-		if u, err := user.Lookup(su); err == nil {
-			os.Setenv("HOME", u.HomeDir)
-		}
+	if *homeDir != "" {
+		os.Setenv("HOME", *homeDir)
+		os.Setenv("USERPROFILE", *homeDir) // where Windows looks for the home folder
+	} else {
+		netUseOwnersHome() // under sudo, keep using the person's own ~/.cerver
 	}
 	home, _ := os.UserHomeDir()
 
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer cancel()
 	gw, err := netGateway(ctx)
 	if err != nil {
 		return err
@@ -161,11 +167,7 @@ func netUp(args []string) error {
 		return fmt.Errorf("device key: %w", err)
 	}
 
-	tunName := "cerver0"
-	if runtime.GOOS == "darwin" {
-		tunName = "utun"
-	}
-	tdev, err := tun.CreateTUN(tunName, 1280)
+	tdev, err := netCreateTUN()
 	if err != nil {
 		return fmt.Errorf("can't create the network interface: %w", err)
 	}
@@ -222,7 +224,7 @@ func netUp(args []string) error {
 	if pending {
 		sayPending(node.Answer.ApproveEmail)
 	} else if len(node.Answer.Peers) == 0 {
-		fmt.Println("No other devices yet. Run `sudo cerver net up` on another one.")
+		fmt.Printf("No other devices yet. Run `%s` on another one.\n", netAdminCmd("net up"))
 	}
 
 	poll := time.Duration(max(5, node.Answer.PollSeconds)) * time.Second
@@ -292,17 +294,16 @@ func netUp(args []string) error {
 	}
 }
 
-const hostsFile = "/etc/hosts"
-
-// netStatusFile is what a running device is doing, for the menu bar app
-// (which can't ask the root service directly). Readable by everyone; holds
-// names and addresses only, no keys.
-const netStatusFile = "/var/run/cerver-net.json"
+// hostsFile and netStatusFile are set per OS (net_os_*.go). netStatusFile is
+// what a running device is doing, for the menu bar or tray app (which can't
+// ask the admin service directly). Readable by everyone; holds names and
+// addresses only, no keys.
 
 // netSettingsFile is what the person chose in the Cerver app (the service runs
-// with HOME set to their home folder): {"direct": false} = relay only.
+// with its home set to their home folder): {"direct": false} = relay only.
 func netSettingsFile() string {
-	return filepath.Join(os.Getenv("HOME"), ".cerver", "net-settings.json")
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, ".cerver", "net-settings.json")
 }
 
 func netDirectOff() bool {
@@ -331,7 +332,8 @@ type netStatusPeer struct {
 // `sudo cerver net up` in a terminal.
 func netSelfUpdate(ctx context.Context) bool {
 	exe, _ := os.Executable()
-	if exe != svcBinary || os.Geteuid() != 0 {
+	same := exe == svcBinary || (runtime.GOOS == "windows" && strings.EqualFold(exe, svcBinary))
+	if !same || !netIsAdmin() {
 		return false
 	}
 	c, cancel := context.WithTimeout(ctx, 5*time.Minute)
@@ -384,6 +386,7 @@ func writeNetStatus(name, ip string, relayUp bool, peers []wgnet.PeerStatus, pen
 		st.Peers = append(st.Peers, netStatusPeer{p.Name, p.IP, p.Connected, via})
 	}
 	b, _ := json.Marshal(st)
+	os.MkdirAll(filepath.Dir(netStatusFile), 0o755)
 	tmp := netStatusFile + ".tmp"
 	if os.WriteFile(tmp, b, 0o644) == nil {
 		os.Chmod(tmp, 0o644)
@@ -405,31 +408,7 @@ func updateNames(self string, node *wgnet.Node) {
 		fmt.Printf("Couldn't update device names: %v\n", err)
 		return
 	}
-	if after, _ := os.ReadFile(hostsFile); runtime.GOOS == "darwin" && string(after) != string(before) {
-		exec.Command("dscacheutil", "-flushcache").Run()
-		exec.Command("killall", "-HUP", "mDNSResponder").Run()
+	if after, _ := os.ReadFile(hostsFile); string(after) != string(before) {
+		netFlushNames()
 	}
-}
-
-// configureInterface gives the interface its address and routes the network to it.
-func configureInterface(ifname, ip, prefix string) error {
-	var cmds [][]string
-	switch runtime.GOOS {
-	case "darwin":
-		cmds = [][]string{
-			{"ifconfig", ifname, "inet", ip, ip, "netmask", "255.255.255.255", "up"},
-			{"route", "-q", "-n", "add", "-net", prefix, "-interface", ifname},
-		}
-	case "linux":
-		cmds = [][]string{
-			{"ip", "addr", "add", ip + "/16", "dev", ifname},
-			{"ip", "link", "set", ifname, "up", "mtu", "1280"},
-		}
-	}
-	for _, c := range cmds {
-		if out, err := exec.Command(c[0], c[1:]...).CombinedOutput(); err != nil {
-			return fmt.Errorf("%s: %v: %s", strings.Join(c, " "), err, strings.TrimSpace(string(out)))
-		}
-	}
-	return nil
 }

@@ -6,7 +6,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"os/user"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -33,44 +32,51 @@ func stopLaunchd() {
 // it starts with the computer and restarts itself if it stops.
 // `sudo cerver net uninstall` takes it off again.
 
+// svcBinary and svcLog are set per OS (net_os_*.go). On Windows the service
+// is "cerver-net" (net_service_windows.go).
 const (
-	svcLabel  = "ai.cerver.net"
-	svcPlist  = "/Library/LaunchDaemons/ai.cerver.net.plist"
-	svcUnit   = "/etc/systemd/system/cerver-net.service"
-	svcBinary = "/usr/local/lib/cerver/cerver"
-	svcLog    = "/var/log/cerver-net.log"
+	svcLabel = "ai.cerver.net"
+	svcPlist = "/Library/LaunchDaemons/ai.cerver.net.plist"
+	svcUnit  = "/etc/systemd/system/cerver-net.service"
 )
 
 func netInstall(args []string) error {
 	fs := flag.NewFlagSet("net install", flag.ContinueOnError)
 	host, _ := os.Hostname()
 	name := fs.String("name", strings.TrimSuffix(host, ".local"), "This device's name in your network")
+	homeFlag := fs.String("home", "", "Whose Cerver sign-in to use (default: yours)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if os.Geteuid() != 0 {
-		return fmt.Errorf("installing a system service needs admin rights: sudo cerver net install")
+	if !netIsAdmin() {
+		return fmt.Errorf("installing a system service needs admin rights: %s", netAdminCmd("net install"))
 	}
-	home := ""
-	if su := os.Getenv("SUDO_USER"); su != "" {
-		if u, err := user.Lookup(su); err == nil {
-			home = u.HomeDir
-		}
-	}
-	if home == "" {
-		home, _ = os.UserHomeDir()
+	home := netOwnersHome()
+	if *homeFlag != "" {
+		home = *homeFlag // the Windows app passes the signed-in person's, in case another admin approved
 	}
 	if _, err := os.Stat(filepath.Join(home, ".cerver", "cerver.env")); err != nil {
-		return fmt.Errorf("no Cerver credentials in %s/.cerver — run cerver.ai/install.sh first", home)
+		how := "cerver.ai/install.sh"
+		if runtime.GOOS == "windows" {
+			how = "irm https://cerver.ai/install.ps1 | iex"
+		}
+		return fmt.Errorf("no Cerver credentials in %s — run %s first", filepath.Join(home, ".cerver"), how)
 	}
 	// Run a copy in a fixed place, so the service doesn't depend on where
 	// this binary happens to be (temp folders get cleaned). Install again after
 	// `cerver update` to move the service to the new version.
-	if err := copySelf(svcBinary); err != nil {
-		return fmt.Errorf("copying cerver to %s: %w", svcBinary, err)
+	// (Windows copies it itself, after stopping the running service.)
+	if runtime.GOOS != "windows" {
+		if err := copySelf(svcBinary); err != nil {
+			return fmt.Errorf("copying cerver to %s: %w", svcBinary, err)
+		}
 	}
 
 	switch runtime.GOOS {
+	case "windows":
+		if err := winNetInstall(*name, home); err != nil {
+			return err
+		}
 	case "darwin":
 		stopLaunchd()
 		if err := os.WriteFile(svcPlist, []byte(launchdPlist(*name, home)), 0644); err != nil {
@@ -102,18 +108,20 @@ func netInstall(args []string) error {
 			}
 		}
 	default:
-		return fmt.Errorf("cerver net runs on macOS and Linux for now")
+		return fmt.Errorf("cerver net runs on macOS, Linux and Windows")
 	}
 	fmt.Printf("%s now stays on your Cerver network, also after restarts.\n", *name)
-	fmt.Printf("See your devices: cerver net   ·   Log: %s   ·   Stop: sudo cerver net uninstall\n", svcLog)
+	fmt.Printf("See your devices: cerver net   ·   Log: %s   ·   Stop: %s\n", svcLog, netAdminCmd("net uninstall"))
 	return nil
 }
 
 func netUninstall() error {
-	if os.Geteuid() != 0 {
-		return fmt.Errorf("needs admin rights: sudo cerver net uninstall")
+	if !netIsAdmin() {
+		return fmt.Errorf("needs admin rights: %s", netAdminCmd("net uninstall"))
 	}
 	switch runtime.GOOS {
+	case "windows":
+		winNetUninstall()
 	case "darwin":
 		exec.Command("launchctl", "bootout", "system/"+svcLabel).Run()
 		os.Remove(svcPlist)
@@ -125,7 +133,10 @@ func netUninstall() error {
 	os.Remove(svcBinary)
 	os.Remove(filepath.Dir(svcBinary)) // only if empty
 	os.Remove(netStatusFile)
-	os.Remove("/var/log/cerver-net.log")
+	os.Remove(svcLog)
+	if runtime.GOOS == "windows" {
+		os.Remove(filepath.Dir(svcLog)) // ProgramData\Cerver, only if empty
+	}
 	// The service clears its names on a clean stop; make sure.
 	updateNamesOff()
 	fmt.Println("This device left your Cerver network and won't rejoin on restart.")

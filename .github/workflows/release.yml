@@ -38,7 +38,9 @@ jobs:
             cgo=0; [ "$os" = darwin ] && cgo=1
             CGO_ENABLED=$cgo GOOS=$os GOARCH=$arch go build -ldflags "$LD" -o "dist/cerver-$os-$arch" ./cmd/cerver
           done
-          # Windows: the program, and the app (a tray icon; -H=windowsgui: no console window)
+          # Windows: the program, and the app (a tray icon; -H=windowsgui: no console window).
+          # cerver.exe carries wintun.dll for Cerver net (checksum-checked download).
+          bash scripts/wintun.sh
           for arch in amd64 arm64; do
             CGO_ENABLED=0 GOOS=windows GOARCH=$arch go build -ldflags "$LD" -o "dist/cerver-windows-$arch.exe" ./cmd/cerver
             CGO_ENABLED=0 GOOS=windows GOARCH=$arch go build -ldflags "$LD -H=windowsgui" -o "dist/CerverApp-windows-$arch.exe" ./cmd/cerverapp

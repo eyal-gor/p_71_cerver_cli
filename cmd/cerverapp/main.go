@@ -237,6 +237,8 @@ func tray(s *supervisor) {
 	open := systray.AddMenuItem("Open Cerver", "This PC's agents, jobs and relay")
 	dash := systray.AddMenuItem("Open the dashboard", dashboard)
 	systray.AddSeparator()
+	netTray()
+	systray.AddSeparator()
 	restart := systray.AddMenuItem("Restart the relay", "")
 	update := systray.AddMenuItem("Check for updates", "")
 	login := systray.AddMenuItemCheckbox("Start with Windows", "", startsWithWindows())
@@ -383,7 +385,7 @@ func servePage(s *supervisor) {
 	}
 	mux.HandleFunc("/app/state", func(w http.ResponseWriter, r *http.Request) {
 		st, line := state(s)
-		json.NewEncoder(w).Encode(map[string]any{"state": st, "line": line, "version": version.Version, "relay": relayVersion()})
+		json.NewEncoder(w).Encode(map[string]any{"state": st, "line": line, "version": version.Version, "relay": relayVersion(), "net": netLine(readNet())})
 	})
 	// Actions only from this page (same origin), never from another site.
 	post := func(f func() any) http.HandlerFunc {

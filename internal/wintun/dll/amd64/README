@@ -1,0 +1,2 @@
+wintun.dll for windows/amd64 goes here; scripts/wintun.sh puts it here before a release build.
+It is not in git: it comes from wintun.net, checked against a pinned checksum.

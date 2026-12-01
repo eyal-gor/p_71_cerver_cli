@@ -1,3 +1,5 @@
 go.sum
 /cerver
 /dist/
+# fetched by scripts/wintun.sh at build time
+/internal/wintun/dll/*/wintun.dll

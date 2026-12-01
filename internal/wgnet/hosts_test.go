@@ -1,6 +1,7 @@
 package wgnet
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -51,6 +52,38 @@ func TestHostsBlockKeepsTheRestOfTheFile(t *testing.T) {
 	got, _ = os.ReadFile(path)
 	if string(got) != orig {
 		t.Fatalf("not restored:\n%q", got)
+	}
+}
+
+// Windows hosts files use CRLF: keep it, and never leave blank lines behind.
+func TestHostsBlockCRLF(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "hosts")
+	orig := "# Copyright (c) Microsoft Corp.\r\n127.0.0.1 localhost\r\n"
+	os.WriteFile(path, []byte(orig), 0644)
+	for i := 0; i < 3; i++ {
+		if err := WriteHosts(path, HostsBlock(map[string]string{"100.96.0.2": fmt.Sprint("pc", i)})); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, _ := os.ReadFile(path)
+	s := string(got)
+	if strings.Count(s, hostsBegin) != 1 || !strings.Contains(s, "100.96.0.2\tpc2 pc2.cerver\r\n") {
+		t.Fatalf("block wrong:\n%q", s)
+	}
+	if strings.Count(s, "\n") != strings.Count(s, "\r\n") {
+		t.Fatalf("mixed line endings:\n%q", s)
+	}
+	WriteHosts(path, "")
+	got, _ = os.ReadFile(path)
+	if string(got) != orig {
+		t.Fatalf("not restored:\n%q", got)
+	}
+	// No newline at the end of the file.
+	os.WriteFile(path, []byte("127.0.0.1 localhost\r\n::1 localhost"), 0644)
+	WriteHosts(path, HostsBlock(map[string]string{"100.96.0.2": "pc"}))
+	got, _ = os.ReadFile(path)
+	if !strings.HasPrefix(string(got), "127.0.0.1 localhost\r\n::1 localhost\r\n"+hostsBegin+"\r\n") {
+		t.Fatalf("%q", got)
 	}
 }
 

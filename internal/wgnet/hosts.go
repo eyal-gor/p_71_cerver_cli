@@ -83,11 +83,19 @@ func HostsBlockNames(devices map[string][]string) string {
 }
 
 // ReplaceHostsBlock swaps the managed block in hosts-file text (block == "" removes it).
+// A file with Windows line endings (CRLF) keeps them, block included.
 func ReplaceHostsBlock(text, block string) string {
+	nl := "\n"
+	if strings.Contains(text, "\r\n") {
+		nl = "\r\n"
+		block = strings.ReplaceAll(strings.ReplaceAll(block, "\r\n", "\n"), "\n", "\r\n")
+	}
 	if i := strings.Index(text, hostsBegin); i >= 0 {
 		if j := strings.Index(text[i:], hostsEnd); j >= 0 {
 			end := i + j + len(hostsEnd)
-			if end < len(text) && text[end] == '\n' {
+			if strings.HasPrefix(text[end:], "\r\n") {
+				end += 2
+			} else if strings.HasPrefix(text[end:], "\n") {
 				end++
 			}
 			text = text[:i] + text[end:]
@@ -97,7 +105,7 @@ func ReplaceHostsBlock(text, block string) string {
 		return text
 	}
 	if text != "" && !strings.HasSuffix(text, "\n") {
-		text += "\n"
+		text += nl
 	}
 	return text + block
 }
