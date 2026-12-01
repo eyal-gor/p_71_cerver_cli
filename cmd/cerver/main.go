@@ -74,6 +74,8 @@ commands:
                sudo cerver net uninstall        # leave for good
                cerver net                       # your devices; reach them by name (ssh macbook)
                cerver net phone [--name iphone] # QR code for the WireGuard app on a phone
+               cerver net share ./app.apk       # send a file to your phone or another computer: a link + QR
+                                                # code, only inside your network, stops in 60 minutes
                cerver net rm <name|address>     # take a device out
   vm         A local VM for agents on an Apple computer (Apple's container tool).
                cerver vm                        # what's provisioned here

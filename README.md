@@ -55,6 +55,20 @@ Each reply is prefixed with a one-line header showing elapsed time, billing mode
 ==== codex  (4s · api · OPENAI_API_KEY · 145 in / 351 out · $0.0037 billed) ====
 ```
 
+## Send a file to your phone or another computer
+
+Your devices are on one private network (`cerver net` lists them). To move a
+file between them, share it from the device that has it:
+
+```
+cerver net share ./app.apk
+```
+
+It prints a link and a QR code. Open it on any of your other devices that has
+its Cerver network on. Only that one file is served, only on this device's
+network address, so nothing outside your network can open it. It stops in 60
+minutes (`--minutes 10` to change), or with Ctrl-C.
+
 ## Billing modes
 
 | CLI | `subscription` (default for claude/codex) | `api` (default for grok) |

@@ -31,6 +31,7 @@ import (
 //	sudo cerver net up [--name laptop]   # join: this device gets 100.96.x.y
 //	cerver net                           # your devices and their addresses
 //	cerver net rm <name|address>         # take a device out
+//	cerver net share <file>              # a link + QR your other devices can download from
 //
 // Devices talk to each other directly, encrypted. Cerver's gateway only swaps
 // their public keys and current addresses.
@@ -50,6 +51,8 @@ func Net(args []string) error {
 		return netUninstall()
 	case "phone":
 		return netPhone(args)
+	case "share":
+		return netShare(args)
 	case "access":
 		return netAccess(args)
 	case "rm", "remove":
@@ -58,7 +61,7 @@ func Net(args []string) error {
 		}
 		return netRemove(args[0])
 	default:
-		return fmt.Errorf("unknown: cerver net %s (try: up, install, uninstall, status, phone, access, rm)", sub)
+		return fmt.Errorf("unknown: cerver net %s (try: up, install, uninstall, status, phone, share, access, rm)", sub)
 	}
 }
 
