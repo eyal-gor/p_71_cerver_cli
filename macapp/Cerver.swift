@@ -10,6 +10,7 @@
 // Build: ./build.sh  →  build/Cerver.app
 
 import AppKit
+import MapKit
 import ServiceManagement
 import SwiftUI
 
@@ -912,7 +913,7 @@ func howConnected(_ p: NetPeer) -> String {
 
 enum Page: Hashable {
 	case updates, agents
-	case map, pool, permissions, addons, safety, focus, cleanup, exitNode, thisMac, computer(String), add, settings, session, profile, connectors, people
+	case map, pool, permissions, addons, safety, focus, cleanup, exitNode, location, thisMac, computer(String), add, settings, session, profile, connectors, people
 }
 
 struct MainWindow: View {
@@ -927,10 +928,10 @@ struct MainWindow: View {
 	@AppStorage("moreFolded") private var moreFolded = true
 	/// Always foldable; going to one of its pages (e.g. -startPage) opens it once.
 	var moreOpen: Bool { !moreFolded }
-	static let morePages: [Page] = [.agents, .map, .connectors, .people, .permissions, .addons, .safety, .focus, .cleanup, .exitNode]
+	static let morePages: [Page] = [.agents, .map, .connectors, .people, .permissions, .addons, .safety, .focus, .cleanup, .exitNode, .location]
 	@State private var hoverAddons = false
 	// `-startPage thisMac` on launch opens that page (for screenshots).
-	@State private var page: Page? = ["thisMac": Page.thisMac, "add": Page.add, "settings": Page.settings, "updates": Page.updates, "session": Page.session, "pool": Page.pool, "permissions": Page.permissions, "security": Page.permissions, "addons": Page.addons, "safety": Page.safety, "focus": Page.focus, "cleanup": Page.cleanup, "exit": Page.exitNode, "vpn": Page.exitNode, "profile": Page.profile, "connectors": Page.connectors, "people": Page.people, "map": Page.map, "agents": Page.agents][UserDefaults.standard.string(forKey: "startPage") ?? ""] ?? .pool
+	@State private var page: Page? = ["thisMac": Page.thisMac, "add": Page.add, "settings": Page.settings, "updates": Page.updates, "session": Page.session, "pool": Page.pool, "permissions": Page.permissions, "security": Page.permissions, "addons": Page.addons, "safety": Page.safety, "focus": Page.focus, "cleanup": Page.cleanup, "exit": Page.exitNode, "vpn": Page.exitNode, "profile": Page.profile, "connectors": Page.connectors, "people": Page.people, "map": Page.map, "agents": Page.agents, "location": Page.location][UserDefaults.standard.string(forKey: "startPage") ?? ""] ?? .pool
 
 	var body: some View {
 		NavigationSplitView {
@@ -1088,6 +1089,9 @@ struct MainWindow: View {
 							Label("VPN", systemImage: "network.badge.shield.half.filled")
 								.padding(.leading, 28)
 								.tag(Page.exitNode)
+							Label("Location", systemImage: "mappin.and.ellipse")
+								.padding(.leading, 28)
+								.tag(Page.location)
 						}
 					}
 				}
@@ -1238,6 +1242,7 @@ struct MainWindow: View {
 			case .addons: AddonsHome(a: addons, open: { page = $0 })
 			case .safety: SafetyPage(m: m, a: addons)
 			case .exitNode: ExitNodePage(m: m, a: addons)
+			case .location: LocationPage()
 			case .focus: FocusPage(m: m, a: addons)
 			case .cleanup: CleanupPage(m: m).environment(\.askAgent, askAgent)
 			case .thisMac: ThisMacPage(m: m, nav: nav).environment(\.askAgent, askAgent).environment(\.openPage, OpenPage { page = $0 })
@@ -4842,6 +4847,9 @@ struct AddonsHome: View {
 				Divider().padding(.leading, 16)
 				item("lock.shield", "VPN", "On café Wi-Fi, send your laptop's internet through your own computer at home, encrypted. The café sees nothing.",
 				     a.nodes.filter { $0.exit_via != nil }.count, .exitNode)
+				Divider().padding(.leading, 16)
+				item("mappin.and.ellipse", "Location", "See where your devices are on a map. Phones show their exact place once their person allows it; computers show the city they're in.",
+				     -1, .location)
 			}
 		}
 		.task { await a.load() }
@@ -4863,6 +4871,154 @@ struct AddonsHome: View {
 			.padding(16).contentShape(Rectangle())
 		}
 		.buttonStyle(.plain)
+	}
+}
+
+// MARK: Location add-on
+
+/// One device's place (GET /v2/net/locations): exact if it reports, else the city it checks in from.
+struct DevicePlace: Decodable, Identifiable {
+	struct Exact: Decodable { let lat: Double; let lon: Double; let accuracy_m: Double?; let at: String }
+	struct Seen: Decodable { let city: String?; let region: String?; let country: String?; let lat: Double?; let lon: Double?; let at: String }
+	let node_id: String
+	let name: String
+	let os: String?
+	let online: Bool
+	let last_seen: String
+	let locate: Bool
+	let location: Exact?
+	let seen_from: Seen?
+	var id: String { node_id }
+	var isPhone: Bool { os == "android" || os == "ios" || os == "phone" }
+	var coordinate: CLLocationCoordinate2D? {
+		if let l = location { return CLLocationCoordinate2D(latitude: l.lat, longitude: l.lon) }
+		if let s = seen_from, let la = s.lat, let lo = s.lon { return CLLocationCoordinate2D(latitude: la, longitude: lo) }
+		return nil
+	}
+	var cityText: String? { seen_from.map { [$0.city, $0.country].compactMap { $0 }.joined(separator: ", ") } }
+}
+
+func agoText(_ iso: String) -> String {
+	let f = ISO8601DateFormatter(); f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+	guard let d = f.date(from: iso) ?? ISO8601DateFormatter().date(from: iso) else { return "" }
+	let s = Int(-d.timeIntervalSinceNow)
+	if s < 90 { return "just now" }
+	if s < 3600 { return "\(s / 60) min ago" }
+	if s < 86400 { return "\(s / 3600) h ago" }
+	return "\(s / 86400) d ago"
+}
+
+@MainActor final class LocationModel: ObservableObject {
+	@Published var devices: [DevicePlace] = []
+	@Published var problem: String?
+	@Published var saving: Set<String> = []
+	@Published var loaded = false
+
+	func load() async {
+		struct R: Decodable { let devices: [DevicePlace] }
+		guard let d = await gatewayGET("/v2/net/locations"), let r = try? JSONDecoder().decode(R.self, from: d) else {
+			if devices.isEmpty { problem = "Couldn't load your devices. Try again in a moment." }
+			loaded = true
+			return
+		}
+		devices = r.devices.filter(\.isPhone) + r.devices.filter { !$0.isPhone }
+		problem = nil
+		loaded = true
+	}
+
+	func set(_ d: DevicePlace, on: Bool) {
+		let body = try? JSONSerialization.data(withJSONObject: ["on": on])
+		saving.insert(d.id)
+		Task {
+			let ok = await gatewayRequest("PUT", "/v2/net/nodes/\(d.node_id)/locate", body: body) != nil
+			saving.remove(d.id)
+			problem = ok ? nil : "Couldn't change it for \(d.name). Try again."
+			await load()
+		}
+	}
+
+	/// What the row says under the name.
+	func line(_ d: DevicePlace) -> String {
+		if let l = d.location {
+			let acc = l.accuracy_m.map { " · within \(Int($0)) m" } ?? ""
+			return "Exact place, \(agoText(l.at))" + acc
+		}
+		if d.locate && d.isPhone { return "Waiting for the phone: its person needs to allow location in the Cerver app" }
+		if let c = d.cityText, !c.isEmpty { return "Around \(c), from its network · \(agoText(d.seen_from!.at))" }
+		return d.online ? "No place yet" : "Offline · last seen \(agoText(d.last_seen))"
+	}
+}
+
+/// Location: a map of your devices, and a switch per device for its exact place.
+struct LocationPage: View {
+	@StateObject private var l = LocationModel()
+	@State private var region = MKCoordinateRegion(center: CLLocationCoordinate2D(latitude: 32.08, longitude: 34.78), span: MKCoordinateSpan(latitudeDelta: 0.5, longitudeDelta: 0.5))
+	@State private var fitted = false
+
+	var body: some View {
+		PageLayout(title: "Location", subtitle: "Where your devices are. Phones show their exact place once their person allows it in the Cerver app. Computers show the city they connect from.") {
+			let pins = l.devices.filter { $0.coordinate != nil }
+			if !pins.isEmpty {
+				Map(coordinateRegion: $region, annotationItems: pins) { d in
+					MapAnnotation(coordinate: d.coordinate!) {
+						VStack(spacing: 3) {
+							Image(systemName: d.isPhone ? "iphone" : "desktopcomputer")
+								.font(.system(size: 13, weight: .semibold))
+								.foregroundStyle(.white)
+								.padding(7)
+								.background(Circle().fill(d.location != nil ? Color.accentColor : Color.gray))
+							Text(d.name).font(.caption2.weight(.semibold))
+								.padding(.horizontal, 5).padding(.vertical, 1)
+								.background(RoundedRectangle(cornerRadius: 4).fill(Color(nsColor: .windowBackgroundColor).opacity(0.9)))
+						}
+					}
+				}
+				.frame(height: 340)
+				.clipShape(RoundedRectangle(cornerRadius: 14))
+			}
+			if !l.loaded { Text("Loading your devices…").foregroundStyle(.secondary) }
+			Card {
+				ForEach(Array(l.devices.enumerated()), id: \.element.id) { i, d in
+					if i > 0 { Divider().padding(.leading, 16) }
+					HStack(spacing: 12) {
+						Image(systemName: d.isPhone ? "iphone" : "desktopcomputer").frame(width: 22).foregroundStyle(.secondary)
+						VStack(alignment: .leading, spacing: 2) {
+							Text(d.name).font(.system(size: 14, weight: .semibold))
+							Text(l.line(d)).font(.caption).foregroundStyle(.secondary)
+						}
+						Spacer()
+						if l.saving.contains(d.id) { ProgressView().controlSize(.small) }
+						if d.isPhone {
+							Toggle("Exact place", isOn: Binding(get: { d.locate }, set: { l.set(d, on: $0) }))
+								.toggleStyle(.switch).controlSize(.small)
+						}
+					}
+					.padding(.horizontal, 16).padding(.vertical, 12)
+					.contentShape(Rectangle())
+					.onTapGesture { if let c = d.coordinate { region = MKCoordinateRegion(center: c, span: MKCoordinateSpan(latitudeDelta: 0.02, longitudeDelta: 0.02)) } }
+				}
+			}
+			if let p = l.problem { Text(p).font(.callout).foregroundStyle(.red) }
+			Text("Only your account sees these places. Switching a phone off forgets its last place.")
+				.font(.caption).foregroundStyle(.secondary)
+		}
+		.task {
+			while !Task.isCancelled {
+				await l.load()
+				if !fitted { fit(); }
+				try? await Task.sleep(nanoseconds: 15_000_000_000)
+			}
+		}
+	}
+
+	/// Frame every pin once, when they first load.
+	private func fit() {
+		let cs = l.devices.compactMap(\.coordinate)
+		guard !cs.isEmpty else { return }
+		fitted = true
+		let lats = cs.map(\.latitude), lons = cs.map(\.longitude)
+		let c = CLLocationCoordinate2D(latitude: (lats.min()! + lats.max()!) / 2, longitude: (lons.min()! + lons.max()!) / 2)
+		region = MKCoordinateRegion(center: c, span: MKCoordinateSpan(latitudeDelta: max(0.05, (lats.max()! - lats.min()!) * 1.6), longitudeDelta: max(0.05, (lons.max()! - lons.min()!) * 1.6)))
 	}
 }
 
