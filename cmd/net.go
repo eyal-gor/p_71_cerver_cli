@@ -371,8 +371,9 @@ func writeNetStatus(name, ip string, relayUp bool, peers []wgnet.PeerStatus, pen
 		Version string          `json:"version"`
 		Peers   []netStatusPeer `json:"peers"`
 		Direct  bool            `json:"direct"`
-		Pending bool            `json:"pending"` // waiting for the owner's approval (email link)
-	}{Name: name, IP: ip, Relay: relayUp, Updated: time.Now().Unix(), Version: version.Version, Peers: []netStatusPeer{}, Direct: !netDirectOff(), Pending: pending}
+		Pending bool            `json:"pending"`           // waiting for the owner's approval (email link)
+		Problem string          `json:"problem,omitempty"` // something the service couldn't fix by itself; the app shows it with a fix
+	}{Name: name, IP: ip, Relay: relayUp, Updated: time.Now().Unix(), Version: version.Version, Peers: []netStatusPeer{}, Direct: !netDirectOff(), Pending: pending, Problem: exitProblemNow()}
 	for _, p := range peers {
 		via := ""
 		if p.Connected {

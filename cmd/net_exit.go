@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
@@ -12,6 +13,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/eyal-gor/p_71_cerver_cli/internal/wgnet"
@@ -48,6 +50,7 @@ type exitState struct {
 	Via    string   `json:"via,omitempty"`
 	Routes []string `json:"routes,omitempty"` // host routes to the real router
 	Gw     string   `json:"gw,omitempty"`
+	Link   string   `json:"link,omitempty"` // interface + this computer's address when the routes were made
 	DNSSet bool     `json:"dns_set,omitempty"`
 	V6Off  []string `json:"v6_off,omitempty"` // network services we turned IPv6 off on
 	Halves bool     `json:"halves,omitempty"`
@@ -66,12 +69,23 @@ type exitCtl struct {
 	misses  int
 	resolve time.Time
 	hosts   []string // gateway + STUN addresses, resolved
+	problem string   // a route that won't heal: the owner's app says so and offers a fix
+	stuck   int
+	checked time.Time
 }
 
 var (
-	exitMu     sync.Mutex
-	exitReport = map[string]any{}
+	exitMu      sync.Mutex
+	exitReport  = map[string]any{}
+	exitProblem string // for the status file the Mac app reads
 )
+
+// exitProblemNow: a problem the exit node couldn't fix by itself, or "".
+func exitProblemNow() string {
+	exitMu.Lock()
+	defer exitMu.Unlock()
+	return exitProblem
+}
 
 // exitApplied: what's in effect, for the owner's app (part of addons_applied).
 func exitApplied() map[string]any {
@@ -105,7 +119,8 @@ func (e *exitCtl) save() {
 	b, _ := json.Marshal(e.st)
 	_ = os.WriteFile(exitStateFile, b, 0o600)
 	exitMu.Lock()
-	exitReport = map[string]any{"offering": e.st.Offering, "via": e.st.Via, "active": e.st.Halves, "why": e.why}
+	exitReport = map[string]any{"offering": e.st.Offering, "via": e.st.Via, "active": e.st.Halves, "why": e.why, "problem": e.problem}
+	exitProblem = e.problem
 	exitMu.Unlock()
 }
 
@@ -267,16 +282,49 @@ func (e *exitCtl) mustBypass(node *wgnet.Node) []string {
 	return out
 }
 
+// linkOf: the interface and this computer's own address on it. A host route
+// is tied to both: when Wi-Fi reconnects (sleep, a new network with the same
+// router address, a new DHCP lease) the old routes go stale and every
+// connection through them fails with "can't assign requested address",
+// although the router's address never changed.
+func linkOf(iface string) string {
+	ifc, err := net.InterfaceByName(iface)
+	if err != nil {
+		return iface
+	}
+	addrs, _ := ifc.Addrs()
+	for _, a := range addrs {
+		if n, ok := a.(*net.IPNet); ok && n.IP.To4() != nil {
+			return iface + " " + n.IP.String()
+		}
+	}
+	return iface
+}
+
+// routeBroken: the host route to h can't be used right now. A stale route
+// fails a connect at once with "can't assign requested address", before any
+// packet leaves; a working one either connects or times out (some of these
+// addresses don't listen on 443), which is fine.
+func routeBroken(h string) bool {
+	c, err := net.DialTimeout("tcp", net.JoinHostPort(h, "443"), 300*time.Millisecond)
+	if err == nil {
+		c.Close()
+		return false
+	}
+	return errors.Is(err, syscall.EADDRNOTAVAIL) || errors.Is(err, syscall.ENETUNREACH)
+}
+
 func (e *exitCtl) refreshRoutes(node *wgnet.Node) {
-	gw, _ := physicalDefault()
+	gw, iface := physicalDefault()
 	if gw == "" {
 		return
 	}
-	if gw != e.st.Gw { // another network (new Wi-Fi): routes to the new router
+	link := linkOf(iface)
+	if gw != e.st.Gw || link != e.st.Link { // another network, or the same one reconnected
 		for _, r := range e.st.Routes {
 			run("/sbin/route", "-q", "-n", "delete", "-host", r)
 		}
-		e.st.Routes, e.st.Gw = nil, gw
+		e.st.Routes, e.st.Gw, e.st.Link = nil, gw, link
 	}
 	have := map[string]bool{}
 	for _, r := range e.st.Routes {
@@ -291,17 +339,50 @@ func (e *exitCtl) refreshRoutes(node *wgnet.Node) {
 			}
 		}
 	}
-	if changed {
+	// Every 30 s, check every route still works, and remake the ones that don't.
+	if time.Since(e.checked) < 30*time.Second && e.stuck == 0 {
+		if changed {
+			e.save()
+		}
+		return
+	}
+	e.checked = time.Now()
+	var broken []string
+	for _, r := range e.st.Routes {
+		if !routeBroken(r) {
+			continue
+		}
+		run("/sbin/route", "-q", "-n", "delete", "-host", r)
+		run("/sbin/route", "-q", "-n", "add", "-host", r, gw)
+		changed = true
+		if routeBroken(r) {
+			broken = append(broken, r)
+		} else {
+			fmt.Printf("Fixed a stale route to %s\n", r)
+		}
+	}
+	if len(broken) > 0 {
+		e.stuck++
+	} else {
+		e.stuck = 0
+	}
+	problem := ""
+	if e.stuck >= 3 { // three checks in a row
+		problem = "VPN through home can't reach Cerver's own servers on this network (" + strings.Join(broken, ", ") + "). Turning it off and on again usually fixes it."
+	}
+	if changed || problem != e.problem {
+		e.problem = problem
 		e.save()
 	}
 }
 
 func (e *exitCtl) startUsing(node *wgnet.Node, via string) error {
-	gw, _ := physicalDefault()
+	gw, iface := physicalDefault()
 	if gw == "" {
 		return fmt.Errorf("no internet connection to send through the exit node")
 	}
 	e.st.Via, e.st.Gw = via, gw
+	e.st.Link = linkOf(iface)
 	e.save() // record before changing anything
 	e.refreshRoutes(node)
 	if err := node.SetExitPeer(via); err != nil {
@@ -358,7 +439,8 @@ func (e *exitCtl) stopUsing(why string) {
 	if e.st.Halves || e.st.DNSSet || len(e.st.V6Off) > 0 {
 		flushDNS()
 	}
-	e.st.Via, e.st.Routes, e.st.Gw, e.st.DNSSet, e.st.V6Off, e.st.Halves = "", nil, "", false, nil, false
+	e.st.Via, e.st.Routes, e.st.Gw, e.st.Link, e.st.DNSSet, e.st.V6Off, e.st.Halves = "", nil, "", "", false, nil, false
+	e.problem, e.stuck = "", 0
 	e.why = why
 	e.save()
 }

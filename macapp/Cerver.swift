@@ -13,6 +13,7 @@ import AppKit
 import MapKit
 import ServiceManagement
 import SwiftUI
+import UserNotifications
 
 let statusFile = "/var/run/cerver-net.json"
 let logFile = "/var/log/cerver-net.log"
@@ -70,6 +71,7 @@ struct NetStatus: Decodable {
 	let peers: [NetPeer]
 	var direct: Bool? = nil   // nil: an older network service
 	var pending: Bool? = nil  // waiting for the owner's approval from the email link
+	var problem: String? = nil // something the network service couldn't fix by itself (cmd/net_exit.go)
 }
 
 /// Direct connections on/off, read by the network service every few seconds
@@ -156,6 +158,8 @@ final class Model: ObservableObject {
 	}
 	@Published var status: NetStatus?
 	@Published var phase: Phase = .off
+	/// The last problem we notified about, so each one pops up once.
+	private var notifiedProblem = ""
 	@Published var openAtLogin = SMAppService.mainApp.status == .enabled
 	@Published var copied: String?
 
@@ -205,6 +209,7 @@ final class Model: ObservableObject {
 			fresh = s
 		}
 		status = fresh
+		notifyProblem(fresh?.problem ?? "")
 		if case .working = phase { return }
 		if let s = fresh, wantOnUntil == nil || s.name == deviceName {
 			deviceName = s.name
@@ -239,6 +244,30 @@ final class Model: ObservableObject {
 	}
 
 	/// Runs a shell command as admin through the standard macOS password prompt.
+	/// A problem the network service couldn't fix by itself: a macOS
+	/// notification once, and a banner with a Fix button in the window.
+	private func notifyProblem(_ p: String) {
+		guard p != notifiedProblem else { return }
+		notifiedProblem = p
+		guard !p.isEmpty else { return }
+		let c = UNUserNotificationCenter.current()
+		c.requestAuthorization(options: [.alert, .sound]) { ok, _ in
+			guard ok else { return }
+			let n = UNMutableNotificationContent()
+			n.title = "Cerver needs a hand"
+			n.body = p + " Open Cerver and click Fix."
+			c.add(UNNotificationRequest(identifier: "net-problem", content: n, trigger: nil))
+		}
+	}
+
+	/// Fix: restart the network service. It undoes everything it changed
+	/// (routes, DNS) and sets it up again for the network you're on now.
+	func fixNetwork() {
+		runAsAdmin("/bin/launchctl kickstart -k system/ai.cerver.net", doing: "Fixing…") { _ in
+			self.notifiedProblem = ""
+		}
+	}
+
 	private func runAsAdmin(_ shell: String, doing: String, then: @escaping (Bool) -> Void) {
 		phase = .working(doing)
 		let script = "do shell script \"\(shell.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\""))\" with administrator privileges"
@@ -940,7 +969,20 @@ struct MainWindow: View {
 		} detail: {
 			ZStack(alignment: .bottomTrailing) {
 				Color(nsColor: .textBackgroundColor).ignoresSafeArea()
-				detail
+				VStack(spacing: 0) {
+					if let p = m.status?.problem, !p.isEmpty {
+						HStack(spacing: 10) {
+							Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+							Text(p).font(.callout).fixedSize(horizontal: false, vertical: true)
+							Spacer(minLength: 8)
+							Button("Fix") { m.fixNetwork() }.buttonStyle(.borderedProminent)
+						}
+						.padding(.horizontal, 16).padding(.vertical, 10)
+						.background(Color.orange.opacity(0.12))
+						Divider()
+					}
+					detail
+				}
 				// Ask Cerver: anything about your account or your computers, from any page.
 				if page != .session {
 					Button { page = .session } label: {
