@@ -84,6 +84,23 @@ type Peer struct {
 	Online    bool     `json:"online"`
 	OS        string   `json:"os"`
 	Label     string   `json:"label"` // the name its owner gave it in the app
+	// PresharedKey (base64) is mixed into the WireGuard handshake with this
+	// peer. The gateway sends it only when both devices support it, over TLS
+	// with a post-quantum key exchange, so recorded tunnel traffic stays
+	// private even once X25519 can be broken.
+	PresharedKey string `json:"preshared_key,omitempty"`
+}
+
+// Features this build tells the gateway it supports.
+var Features = []string{"psk"}
+
+// pskLine is the IPC line for a peer's preshared key: its key, or all zeros
+// (no key) so a key the gateway stopped sending is cleared too.
+func pskLine(p Peer) string {
+	if raw, err := base64.StdEncoding.DecodeString(p.PresharedKey); err == nil && len(raw) == 32 {
+		return "preshared_key=" + hex.EncodeToString(raw) + "\n"
+	}
+	return "preshared_key=" + strings.Repeat("0", 64) + "\n"
 }
 
 // CheckInRequest and CheckInAnswer are POST /v2/net/nodes.
@@ -92,6 +109,8 @@ type CheckInRequest struct {
 	Name      string   `json:"name"`
 	Endpoints []string `json:"endpoints"`
 	OS        string   `json:"os"`
+	// Features this device supports, such as "psk" (preshared keys).
+	Features []string `json:"features,omitempty"`
 	// What add-ons this device applied (reported to the owner's app).
 	AddonsApplied json.RawMessage `json:"addons_applied,omitempty"`
 }
@@ -278,7 +297,7 @@ func (n *Node) Tick(ctx context.Context) error {
 	if n.directOff() {
 		eps = []string{} // don't share this device's addresses
 	}
-	ans, err := n.CheckIn(ctx, CheckInRequest{PublicKey: n.Key.PublicB64(), Name: n.Name, Endpoints: eps, OS: n.OS})
+	ans, err := n.CheckIn(ctx, CheckInRequest{PublicKey: n.Key.PublicB64(), Name: n.Name, Endpoints: eps, OS: n.OS, Features: Features})
 	if err != nil {
 		return err
 	}
@@ -316,6 +335,7 @@ func (n *Node) apply(peers []Peer) error {
 			// A phone runs plain WireGuard: it calls us, never through the
 			// backup route, and has no address to call. Wait for it to call.
 			fmt.Fprintf(&cfg, "public_key=%s\nreplace_allowed_ips=true\nallowed_ip=%s/32\n", hexKey, p.IP)
+			cfg.WriteString(pskLine(p))
 			continue
 		}
 		if n.DirectOff {
@@ -327,6 +347,7 @@ func (n *Node) apply(peers []Peer) error {
 			st.candidates = append(st.candidates, RelayAddr(k))
 		}
 		fmt.Fprintf(&cfg, "public_key=%s\nreplace_allowed_ips=true\nallowed_ip=%s/32\npersistent_keepalive_interval=25\n", hexKey, p.IP)
+		cfg.WriteString(pskLine(p))
 		if p.IP == n.exitPeer {
 			cfg.WriteString("allowed_ip=0.0.0.0/0\n") // the exit node: everything else goes to it
 		}

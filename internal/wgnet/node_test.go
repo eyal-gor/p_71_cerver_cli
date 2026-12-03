@@ -2,6 +2,7 @@ package wgnet
 
 import (
 	"context"
+	"encoding/base64"
 	"crypto/sha256"
 	"fmt"
 	"io"
@@ -54,6 +55,18 @@ type fakeGateway struct {
 	mu    sync.Mutex
 	nodes map[string]*Peer
 	n     int
+	// psk: hand out a preshared key per pair to devices that support it.
+	// skew: give one side a wrong key (the handshake must then fail).
+	psk, skew bool
+	feats     map[string][]string
+}
+
+func pairKey(a, b string, salt string) string {
+	if a > b {
+		a, b = b, a
+	}
+	h := sha256.Sum256([]byte(salt + a + "|" + b))
+	return base64.StdEncoding.EncodeToString(h[:])
 }
 
 func (g *fakeGateway) checkIn(_ context.Context, r CheckInRequest) (*CheckInAnswer, error) {
@@ -66,10 +79,23 @@ func (g *fakeGateway) checkIn(_ context.Context, r CheckInRequest) (*CheckInAnsw
 		g.nodes[r.PublicKey] = me
 	}
 	me.Name, me.Endpoints, me.Online = r.Name, r.Endpoints, true
+	if g.feats == nil {
+		g.feats = map[string][]string{}
+	}
+	g.feats[r.PublicKey] = r.Features
 	ans := &CheckInAnswer{IP: me.IP, Prefix: "100.96.0.0/16", PollSeconds: 1}
+	has := func(k string) bool { return len(g.feats[k]) > 0 && g.feats[k][0] == "psk" }
 	for k, p := range g.nodes {
 		if k != r.PublicKey {
-			ans.Peers = append(ans.Peers, *p)
+			peer := *p
+			if g.psk && has(k) && has(r.PublicKey) {
+				salt := ""
+				if g.skew && r.Name == "beta" {
+					salt = "wrong"
+				}
+				peer.PresharedKey = pairKey(k, r.PublicKey, salt)
+			}
+			ans.Peers = append(ans.Peers, peer)
 		}
 	}
 	return ans, nil
@@ -153,6 +179,48 @@ func TestTwoDevicesTalk(t *testing.T) {
 	for _, s := range b.Status() {
 		if s.Name == "alpha" && !s.Connected {
 			t.Fatalf("beta's status should show alpha connected: %+v", s)
+		}
+	}
+}
+
+// tickBoth checks both devices in twice, so each sees the other's endpoints.
+func tickBoth(t *testing.T, a, b *testNode) {
+	for i := 0; i < 2; i++ {
+		if err := a.Tick(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if err := b.Tick(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func serveHello(t *testing.T, a *testNode) {
+	l, err := a.net.ListenTCPAddrPort(netip.MustParseAddrPort(a.Answer.IP + ":80"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	go http.Serve(l, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, "hello") }))
+}
+
+// With a preshared key on both sides (the post-quantum layer) devices talk;
+// with mismatched keys the handshake fails, which proves the key is in use.
+func TestPresharedKey(t *testing.T) {
+	for _, skew := range []bool{false, true} {
+		g := &fakeGateway{nodes: map[string]*Peer{}, psk: true, skew: skew}
+		a, b := newTestNode(t, g, "alpha"), newTestNode(t, g, "beta")
+		tickBoth(t, a, b)
+		serveHello(t, a)
+		client := &http.Client{Transport: &http.Transport{DialContext: b.net.DialContext}, Timeout: 4 * time.Second}
+		r, err := client.Get("http://" + a.Answer.IP + "/")
+		if !skew {
+			if err != nil {
+				t.Fatalf("matching preshared keys: beta can't reach alpha: %v", err)
+			}
+			r.Body.Close()
+		} else if err == nil {
+			r.Body.Close()
+			t.Fatal("mismatched preshared keys still connected: the key isn't applied")
 		}
 	}
 }
