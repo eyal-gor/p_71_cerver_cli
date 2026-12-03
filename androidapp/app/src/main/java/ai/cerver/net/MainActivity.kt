@@ -1,5 +1,9 @@
 package ai.cerver.net
 
+import androidx.compose.foundation.border
+
+import androidx.compose.ui.draw.shadow
+
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
@@ -343,8 +347,12 @@ class MainActivity : ComponentActivity() {
         LaunchedEffect(a.turns.size, a.turns.lastOrNull()?.reply?.length, open) { thread.animateScrollTo(thread.maxValue) }
         Column(
             Modifier.fillMaxWidth().imePadding()
+                // Stands out from the page: a lifted sheet with a shadow, a hairline
+                // edge, and (in dark mode) a clearly lighter fill than the background.
+                .shadow(18.dp, RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp), clip = false)
                 .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
-                .background(MaterialTheme.colorScheme.surface)
+                .background(if (androidx.compose.foundation.isSystemInDarkTheme()) Color(0xFF243035) else Color.White)
+                .border(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f), RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
                 .padding(horizontal = 16.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -363,7 +371,7 @@ class MainActivity : ComponentActivity() {
                         .clickable { snap(if (open) 0f else stops[1]) },
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    Box(Modifier.padding(top = 2.dp, bottom = 6.dp).size(width = 36.dp, height = 4.dp).clip(RoundedCornerShape(2.dp)).background(dim.copy(alpha = 0.35f)))
+                    Box(Modifier.padding(top = 2.dp, bottom = 6.dp).size(width = 44.dp, height = 5.dp).clip(RoundedCornerShape(3.dp)).background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f)))
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(when {
                                 a.turns.isEmpty() -> if (open) "Ask ${c?.name ?: "your computer"} to do something" else "Ask your computers"
