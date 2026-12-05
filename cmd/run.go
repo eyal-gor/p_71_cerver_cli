@@ -207,7 +207,11 @@ func Run(args []string) error {
 	start := time.Now()
 	s, err := gw.WaitForReplyFromCursor(ctx, sessionID, cursor,
 		time.Duration(*timeoutSec)*time.Second,
-		8*time.Second)
+		// 60 s, not 8: the relay posts session_completed the moment the CLI
+		// exits, and the wait returns on that at once. The quiet window is only
+		// the fallback for relays without it, and 8 s returned interim text
+		// ("Still reading…") whenever one tool call ran longer than that.
+		60*time.Second)
 	if err != nil {
 		return err
 	}

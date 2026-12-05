@@ -280,7 +280,11 @@ func runOneCLI(ctx context.Context, gw *gateway.Client,
 	// possible --resume. `cerver compare` is one-shot by design, so a
 	// next compare against the same (cli, compute) pair shouldn't land
 	// on a stale paused agent and resume into its half-written JSONL.
-	metadata := map[string]any{"cli_tool": cli, "complete_on_exit": true}
+	// No complete_on_exit: on local-relay computes that flag sends the
+	// session down a one-shot path that ran the prompt as a shell command
+	// ("Read the file …" executed /usr/bin/Read). `cerver run` dropped it
+	// for the same reason; compare now creates sessions the same way.
+	metadata := map[string]any{"cli_tool": cli, "source": "cerver-cli"}
 	if model != "" {
 		metadata["cli_model"] = model
 	}
@@ -303,7 +307,11 @@ func runOneCLI(ctx context.Context, gw *gateway.Client,
 	start := time.Now()
 	s, err := gw.WaitForReply(ctx, sid,
 		time.Duration(timeoutSec)*time.Second,
-		8*time.Second)
+		// 60 s, not 8: the relay posts session_completed the moment the CLI
+		// exits, and the wait returns on that at once. The quiet window is only
+		// the fallback for relays without it, and 8 s returned interim text
+		// ("Still reading…") whenever one tool call ran longer than that.
+		60*time.Second)
 	if err != nil {
 		out.err = err
 		return
