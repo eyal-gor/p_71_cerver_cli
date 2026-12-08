@@ -25,7 +25,7 @@ import (
 // rejected when paired with --resume.
 func Run(args []string) error {
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
-	cli := fs.String("cli", "claude", "CLI to run: claude | codex | grok")
+	cli := fs.String("cli", "claude", "CLI to run: claude | codex | grok | freehand")
 	asJSON := fs.Bool("json", false, "Print {session_id, cli, seconds, reply} as JSON (for the Mac app)")
 	on := fs.String("on", "", "Compute name or id to run on (default: first local relay)")
 	bill := fs.String("bill", "", "Billing mode: subscription | api (alias: sub | api)")
@@ -99,6 +99,10 @@ func Run(args []string) error {
 			*timeoutSec = 600
 		case "grok":
 			*timeoutSec = 300
+		case "freehand":
+			// Freehand sets its own command timeouts and runs long jobs detached:
+			// give it codex-level room.
+			*timeoutSec = 600
 		default:
 			*timeoutSec = 180
 		}

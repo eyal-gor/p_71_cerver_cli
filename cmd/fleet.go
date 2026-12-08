@@ -419,7 +419,7 @@ func harnessModels(cli string) []string {
 
 // harnessOrder is the order harnesses appear in the picker. Anything the
 // relay reports that isn't listed lands after these, alphabetically.
-var harnessOrder = []string{"claude", "codex", "grok", "gemma", "ollama"}
+var harnessOrder = []string{"claude", "codex", "grok", "gemma", "ollama", "freehand"}
 
 // fleetLaunchOptions builds the picker from what the relay actually reports
 // it can run, rather than a constant in this file. That constant was already
