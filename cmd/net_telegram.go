@@ -66,9 +66,9 @@ func (b *tgBot) setMain(ctx context.Context, main bool) {
 		b.cancel = cancel
 		go b.run(c)
 	} else if !main && b.cancel != nil {
-		b.cancel()
+		b.cancel() // stops fetching; an answer in progress still finishes
 		b.cancel = nil
-		b.log("Telegram: another computer is main now; it answers from here on.")
+		b.log("Telegram: another computer is main now; it answers new messages from here on.")
 	}
 }
 
@@ -144,11 +144,18 @@ func (b *tgBot) run(ctx context.Context) {
 			}
 			continue
 		}
+		if n := len(updates); n > 0 {
+			// Tell Telegram these are taken now, not at the next fetch, so a
+			// computer that becomes main meanwhile doesn't answer them again.
+			_ = tgCall(ctx, cfg.Token, "getUpdates", url.Values{"offset": {strconv.FormatInt(updates[n-1].UpdateID+1, 10)}, "timeout": {"0"}, "limit": {"1"}}, nil)
+		}
 		for _, u := range updates {
 			st.Offset = u.UpdateID + 1
 			b.saveState(st) // confirmed before handling: a crash mid-answer doesn't repeat it
 			if u.Message != nil {
-				b.handle(ctx, cfg, u.Message)
+				// Finish what this computer already took, even if another
+				// computer becomes main meanwhile (it only gets newer messages).
+				b.handle(context.WithoutCancel(ctx), cfg, u.Message)
 			}
 		}
 	}
@@ -198,18 +205,20 @@ func (b *tgBot) handle(ctx context.Context, cfg *tgConfig, m *tgMessage) {
 	}
 
 	// Pairing: the first account to send the code from the app owns the bot.
+	// The app's "Open my bot" link carries it, so Start sends "/start <code>".
 	if cfg.Owner == nil {
+		text = strings.TrimSpace(strings.TrimPrefix(text, "/start"))
 		if text != "" && cfg.PairCode != "" && text == cfg.PairCode {
 			var r struct {
 				Paired bool `json:"paired"`
 			}
 			if b.gw.Do(ctx, "POST", "/v2/telegram/paired", map[string]any{"code": text, "tg_user_id": from}, &r) == nil && r.Paired {
 				cfg.Owner = &from
-				b.send(ctx, cfg.Token, chat, "Paired. Only you can use this bot now. Ask me anything.")
+				b.send(ctx, cfg.Token, chat, "Paired. Only you can use this bot now. Ask me anything, or send a photo with a question.")
 				return
 			}
 		}
-		b.send(ctx, cfg.Token, chat, "This bot isn't paired yet. Send the code shown in the Cerver app (Connectors › Telegram bot).")
+		b.send(ctx, cfg.Token, chat, "This bot isn't paired yet. In the Cerver app: Connectors › Telegram assistant › Open, then tap Start. Or send the 6-digit code from `cerver net telegram`.")
 		return
 	}
 	if from != *cfg.Owner {
@@ -434,7 +443,7 @@ func netTelegram(args []string) error {
 		if err := gw.Do(ctx, "PUT", "/v2/telegram", map[string]string{"token": strings.TrimSpace(token)}, &r); err != nil {
 			return err
 		}
-		fmt.Printf("\nSet: @%s. In Telegram, send it this code to pair: %s\n", r.Bot, r.PairCode)
+		fmt.Printf("\nSet: @%s. To pair, open https://t.me/%s?start=%s and tap Start (or send it %s).\n", r.Bot, r.Bot, r.PairCode, r.PairCode)
 		fmt.Println("Your main computer answers (within a minute). The token is stored encrypted at Cerver; only your main computer gets it.")
 		return nil
 	case "rm", "remove":

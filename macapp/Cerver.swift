@@ -1276,7 +1276,7 @@ struct MainWindow: View {
 		} else {
 			switch page ?? .pool {
 			case .map: MapPage(m: m, apps: apps, open: { page = $0 })
-			case .connectors: ConnectorsPage(a: apps)
+			case .connectors: ConnectorsPage(a: apps, m: m)
 			case .people: PeoplePage(m: m)
 			case .agents: AgentsPage(m: m)
 			case .pool: PoolPage(m: m, open: { page = $0 })
@@ -3494,7 +3494,7 @@ let appKinds: [AppKind] = [
 	AppKind(id: "claude-desktop", name: "Claude Desktop", icon: "bubble.left", note: "Claude's chat app gets your computers as tools.", auto: true),
 	AppKind(id: "cursor", name: "Cursor", icon: "cursorarrow.rays", note: "Cursor's agent runs tasks on your computers.", auto: true),
 	AppKind(id: "hermes", name: "Hermes", icon: "message", note: "Your personal agent on WhatsApp or Telegram does real work on your computers.", auto: false),
-	AppKind(id: "telegram", name: "Telegram bot", icon: "paperplane", note: "Message an agent on your computers from Telegram. Disconnect cuts the bot off at once.", auto: true),
+	AppKind(id: "telegram", name: "Telegram assistant", icon: "paperplane", note: "Your own bot on Telegram, answered by Claude Code or Codex on your main computer.", auto: true),
 	AppKind(id: "openclaw", name: "OpenClaw", icon: "message.badge", note: "Your personal agent on WhatsApp or Telegram does real work on your computers.", auto: false),
 	AppKind(id: "other", name: "Other app", icon: "app.connected.to.app.below.fill", note: "Anything that can use MCP tools.", auto: false),
 ]
@@ -3889,8 +3889,237 @@ func pasteText(_ id: String, key: String) -> String {
 	}
 }
 
+// MARK: - Telegram: your own assistant, run by your main computer
+
+func toolName(_ t: String) -> String {
+	switch t {
+	case "claude": return "Claude Code"
+	case "codex": return "Codex"
+	case "grok": return "Grok"
+	default: return t.prefix(1).uppercased() + t.dropFirst()
+	}
+}
+
+private func jsonObj(_ d: Data?) -> [String: Any]? { d.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } }
+
+/// Setup in three steps: the app checks the network and an agent (Claude Code
+/// or Codex) on the main computer, you make the bot in @BotFather and copy its
+/// token (picked up from the clipboard), then tap Start in Telegram (the link
+/// carries the pairing code). The bot itself runs in the network service on
+/// whichever computer is main.
+@MainActor final class TelegramModel: ObservableObject {
+	@Published var open = false
+	@Published var loaded = false
+	@Published var configured = false
+	@Published var bot = ""
+	@Published var paired = false
+	@Published var pairCode: String?
+	@Published var mainName: String?
+	@Published var tool: String?
+	@Published var busy = false
+	@Published var error: String?
+	@Published var watching = false
+	@Published var manual = ""
+	private var lastClip = ""
+	private var clipTimer: Timer?
+	private var pollTask: Task<Void, Never>?
+
+	func load() async {
+		if let o = jsonObj(await gatewayCall("GET", "/v2/telegram").1) {
+			configured = o["configured"] as? Bool ?? false
+			bot = o["bot"] as? String ?? ""
+			paired = o["paired"] as? Bool ?? false
+			pairCode = o["pair_code"] as? String
+		}
+		var mainDev: String?
+		mainName = nil
+		if let o = jsonObj(await gatewayCall("GET", "/v2/net").1), let order = o["order"] as? [[String: Any]],
+			let mm = order.first(where: { ($0["main"] as? Bool) == true }) {
+			mainName = mm["name"] as? String
+			mainDev = (mm["device"] as? String)?.lowercased()
+		}
+		var prefs = ["claude", "codex", "grok"]
+		if let o = jsonObj(await gatewayCall("GET", "/v2/prefs").1), let t = o["tools"] as? [String], !t.isEmpty { prefs = t }
+		var tools: [String] = []
+		if let dev = mainDev, let o = jsonObj(await gatewayCall("GET", "/v2/computes").1), let cs = o["computes"] as? [[String: Any]] {
+			for c in cs where (c["label"] as? String)?.lowercased() == dev {
+				tools = ((c["capabilities"] as? [String: Any])?["cli_tools"] as? [String]) ?? []
+			}
+		}
+		tool = prefs.first { tools.contains($0) }
+		loaded = true
+		if configured && !paired { pollUntilPaired() }
+	}
+
+	func openBotFather() {
+		let app = URL(string: "tg://resolve?domain=BotFather")!
+		NSWorkspace.shared.open(NSWorkspace.shared.urlForApplication(toOpen: app) != nil ? app : URL(string: "https://t.me/BotFather")!)
+		startWatching()
+	}
+
+	/// Looks at the clipboard once a second, only while this screen waits for
+	/// a token, and only for something shaped like a bot token.
+	func startWatching() {
+		guard clipTimer == nil else { return }
+		lastClip = NSPasteboard.general.string(forType: .string) ?? ""
+		watching = true
+		clipTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+			Task { @MainActor in
+				guard let self, !self.busy else { return }
+				let s = (NSPasteboard.general.string(forType: .string) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+				guard s != self.lastClip else { return }
+				self.lastClip = s
+				if s.range(of: #"^\d{5,15}:[A-Za-z0-9_-]{30,64}$"#, options: .regularExpression) != nil {
+					await self.submit(s)
+				}
+			}
+		}
+	}
+
+	func stopWatching() {
+		clipTimer?.invalidate()
+		clipTimer = nil
+		watching = false
+	}
+
+	func submit(_ raw: String) async {
+		let token = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+		busy = true; error = nil
+		defer { busy = false }
+		let (code, d) = await gatewayCall("PUT", "/v2/telegram", body: try? JSONSerialization.data(withJSONObject: ["token": token]), timeout: 25)
+		guard code == 200, let o = jsonObj(d), let b = o["bot"] as? String else {
+			error = gatewayError(d) ?? "Couldn't reach Cerver. Check your connection and try again."
+			return
+		}
+		stopWatching()
+		manual = ""
+		// The token is saved at Cerver now; don't leave it on the clipboard.
+		if NSPasteboard.general.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines) == token {
+			NSPasteboard.general.clearContents()
+		}
+		configured = true; paired = false
+		bot = b
+		pairCode = o["pair_code"] as? String
+		openBot()
+		pollUntilPaired()
+	}
+
+	func openBot() {
+		var s = "https://t.me/" + bot
+		if !paired, let c = pairCode { s += "?start=" + c }
+		if let u = URL(string: s) { NSWorkspace.shared.open(u) }
+	}
+
+	func pollUntilPaired() {
+		pollTask?.cancel()
+		pollTask = Task { @MainActor in
+			for _ in 0..<300 where !Task.isCancelled {
+				try? await Task.sleep(nanoseconds: 2_000_000_000)
+				if let o = jsonObj(await gatewayCall("GET", "/v2/telegram").1) {
+					if (o["configured"] as? Bool) != true { configured = false; return }
+					if (o["paired"] as? Bool) == true { paired = true; pairCode = nil; return }
+				}
+			}
+		}
+	}
+
+	func remove() async {
+		busy = true; error = nil
+		defer { busy = false }
+		pollTask?.cancel()
+		let (code, d) = await gatewayCall("DELETE", "/v2/telegram")
+		guard code == 200 else { error = gatewayError(d) ?? "Couldn't remove the bot. Try again."; return }
+		configured = false; paired = false; bot = ""; pairCode = nil
+	}
+}
+
+struct TelegramSetup: View {
+	@ObservedObject var tg: TelegramModel
+	@ObservedObject var m: Model
+
+	var main: String { tg.mainName ?? "your main computer" }
+
+	var body: some View {
+		Card {
+			VStack(alignment: .leading, spacing: 12) {
+				HStack(spacing: 8) {
+					Image(systemName: "paperplane").foregroundStyle(.secondary)
+					Text("Telegram assistant").font(.system(size: 15, weight: .semibold))
+					Spacer()
+					if tg.busy { ProgressView().controlSize(.small) }
+					if !tg.configured { Button("Close") { tg.open = false; tg.stopWatching() }.buttonStyle(.borderless) }
+				}
+				if !tg.loaded {
+					Text("Checking your computers…").foregroundStyle(.secondary)
+				} else if tg.mainName == nil {
+					Text("The bot runs on your main computer, on your Cerver network. Turn the network on for this Mac first (macOS asks for your password once).")
+						.font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+					HStack {
+						Button("Turn on the network") { m.turnOn() }.buttonStyle(.borderedProminent)
+						Button("Check again") { Task { await tg.load() } }
+					}
+				} else if tg.tool == nil {
+					Text("No agent is set up on \(main) yet. Use the AI plan you already pay for: install one, sign in, then check again.")
+						.font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+					HStack {
+						Button("Claude Code") { NSWorkspace.shared.open(URL(string: "https://claude.com/product/claude-code")!) }
+						Button("Codex") { NSWorkspace.shared.open(URL(string: "https://developers.openai.com/codex/cli")!) }
+						Button("Check again") { Task { await tg.load() } }
+					}
+				} else if !tg.configured {
+					Label("\(toolName(tg.tool!)) on \(main) will answer", systemImage: "checkmark.circle.fill")
+						.font(.callout).foregroundStyle(.green)
+					Text("In Telegram, send @BotFather /newbot, then a name, then a username ending in \"bot\". Copy the token it sends you: this app picks it up by itself.")
+						.font(.callout).fixedSize(horizontal: false, vertical: true)
+					HStack(spacing: 10) {
+						Button("Open BotFather") { tg.openBotFather() }.buttonStyle(.borderedProminent)
+						if tg.watching {
+							ProgressView().controlSize(.small)
+							Text("Waiting for the token on your clipboard…").font(.system(size: 12)).foregroundStyle(.secondary)
+						}
+					}
+					HStack {
+						TextField("…or paste the token here", text: $tg.manual).textFieldStyle(.roundedBorder)
+						Button("Use") { Task { await tg.submit(tg.manual) } }.disabled(tg.manual.trimmingCharacters(in: .whitespaces).isEmpty || tg.busy)
+					}
+				} else if !tg.paired {
+					Text("Last step: open @\(tg.bot) and tap Start. That pairs it with your Telegram account; nobody else can use it.")
+						.font(.callout).fixedSize(horizontal: false, vertical: true)
+					HStack(spacing: 10) {
+						Button("Open @\(tg.bot)") { tg.openBot() }.buttonStyle(.borderedProminent)
+						ProgressView().controlSize(.small)
+						Text("Waiting for you to tap Start…").font(.system(size: 12)).foregroundStyle(.secondary)
+					}
+				} else {
+					HStack(spacing: 8) {
+						Circle().fill(Color.green).frame(width: 8, height: 8)
+						Text("Answering from \(main)" + (tg.tool.map { " · " + toolName($0) } ?? ""))
+							.font(.system(size: 14, weight: .medium))
+					}
+					Text("Message @\(tg.bot) in Telegram. /new starts over, /on <computer> picks a computer. If \(main) is off, your next computer takes over. The order of agents is in cerver prefs.")
+						.font(.system(size: 12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+					HStack {
+						Button("Open @\(tg.bot)") { tg.openBot() }
+						Spacer()
+						Button("Remove the bot") { Task { await tg.remove() } }.disabled(tg.busy)
+					}
+				}
+				if let e = tg.error { Text(e).font(.callout).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
+			}
+			.padding(16)
+		}
+		.task { await tg.load() }
+		.onChange(of: m.phase) { p in
+			if p == .on { Task { try? await Task.sleep(nanoseconds: 8_000_000_000); await tg.load() } }
+		}
+		.onDisappear { tg.stopWatching() }
+	}
+}
+
 struct ConnectorsPage: View {
 	@ObservedObject var a: AppsModel
+	@ObservedObject var m: Model
+	@StateObject private var tg = TelegramModel()
 	@State private var copied = false
 
 	/// Apps connected from this Mac; Kompany's key row is left out when Kompany
@@ -4033,6 +4262,8 @@ struct ConnectorsPage: View {
 				}
 			}
 
+			if tg.open || tg.configured { TelegramSetup(tg: tg, m: m).padding(.top, 6) }
+
 			Text("Connect an app").font(.system(size: 17, weight: .semibold)).padding(.top, 10)
 			Text("The app gets its own key. Remove it here any time and the app loses access.")
 				.font(.callout).foregroundStyle(.secondary)
@@ -4044,7 +4275,8 @@ struct ConnectorsPage: View {
 	}
 
 	func tile(_ k: AppKind) -> some View {
-		let on = a.apps.contains { $0.id == k.id }
+		let isTG = k.id == "telegram"
+		let on = isTG ? tg.paired : a.apps.contains { $0.id == k.id }
 		return VStack(alignment: .leading, spacing: 8) {
 			HStack(spacing: 8) {
 				Image(systemName: k.icon).foregroundStyle(.secondary)
@@ -4054,11 +4286,16 @@ struct ConnectorsPage: View {
 			}
 			Text(k.note).font(.system(size: 12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
 			HStack {
-				Button(on ? "Reconnect" : "Connect") { Task { await a.connect(k) } }
-					.buttonStyle(.bordered).disabled(a.busy != nil)
+				if isTG {
+					Button(tg.configured ? "Show" : "Set up") { tg.open = true }
+						.buttonStyle(.bordered)
+				} else {
+					Button(on ? "Reconnect" : "Connect") { Task { await a.connect(k) } }
+						.buttonStyle(.bordered).disabled(a.busy != nil)
+				}
 				if a.busy == k.id { ProgressView().controlSize(.small) }
 				Spacer()
-				Text(k.auto ? "Sets it up for you" : "You paste one line").font(.system(size: 11)).foregroundStyle(.tertiary)
+				Text(isTG ? "3 steps, no terminal" : (k.auto ? "Sets it up for you" : "You paste one line")).font(.system(size: 11)).foregroundStyle(.tertiary)
 			}
 		}
 		.padding(14)
