@@ -252,6 +252,8 @@ func main() {
 		err = cmd.Forward(args)
 	case "net":
 		err = cmd.Net(args)
+	case "prefs":
+		err = cmd.Prefs(args)
 	case "phone":
 		err = cmd.Phone(args)
 	case "vm":

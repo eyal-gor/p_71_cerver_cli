@@ -231,7 +231,7 @@ func (b *tgBot) handle(ctx context.Context, cfg *tgConfig, m *tgMessage) {
 	case strings.HasPrefix(text, "/on"):
 		target := strings.TrimSpace(strings.TrimPrefix(text, "/on"))
 		if target == "" {
-			b.send(ctx, cfg.Token, chat, "Running on: "+firstNonEmpty(st.On, relayDefaultName()+" (the main computer)"))
+			b.send(ctx, cfg.Token, chat, "Running on: "+firstNonEmpty(st.On, "your computers in order, main computer first (change the tools with: cerver prefs)"))
 			return
 		}
 		if target == "main" || target == "here" {
@@ -265,9 +265,7 @@ func (b *tgBot) handle(ctx context.Context, cfg *tgConfig, m *tgMessage) {
 			text = "What's in this?"
 		}
 		text += "\n\n(Sent from Telegram. The file is saved on this computer at: " + strings.Join(saved, ", ") + ". Open it to answer.)"
-		if st.On != "" {
-			text += " (Note: it is on " + relayDefaultName() + ", not this computer.)"
-		}
+		text += " (If you are on a different computer, it is on " + relayDefaultName() + ".)"
 	}
 	if text == "" {
 		b.send(ctx, cfg.Token, chat, "Send text, a photo or a file.")
@@ -295,9 +293,8 @@ func (b *tgBot) handle(ctx context.Context, cfg *tgConfig, m *tgMessage) {
 	b.send(ctx, cfg.Token, chat, reply)
 }
 
-// ask runs one turn with `cerver run`, as the person (not as admin), on this
-// computer unless /on chose another. If that computer can't take it, once
-// more on whichever computer Cerver picks.
+// ask runs one turn with `cerver run`, as the person (not as admin). The
+// computer and tool come from your priorities unless /on chose a computer.
 func (b *tgBot) ask(ctx context.Context, text, on, session string) (string, string) {
 	try := func(args []string) (string, string, error) {
 		exe, _ := os.Executable()
@@ -327,19 +324,19 @@ func (b *tgBot) ask(ctx context.Context, text, on, session string) (string, stri
 		if reply, sid, err := try([]string{"--resume", session, text}); err == nil {
 			return reply, sid
 		}
-		// The conversation's computer is gone: start a fresh one below.
+		// The conversation's computer is gone: start fresh below.
 	}
-	target := firstNonEmpty(on, relayDefaultName())
-	reply, sid, err := try([]string{"--cli", "claude", "--on", target, text})
+	// cerver run picks the computer and agent tool from your priorities
+	// (cerver prefs), and moves on to the next if one can't start.
+	args := []string{text}
+	if on != "" {
+		args = []string{"--on", on, text}
+	}
+	reply, sid, err := try(args)
 	if err == nil {
 		return reply, sid
 	}
-	b.log("Telegram: %s couldn't take it (%v); trying another computer.", target, err)
-	reply, sid, err2 := try([]string{"--cli", "claude", text})
-	if err2 == nil {
-		return reply, sid
-	}
-	return "Couldn't reach any of your computers right now: " + err2.Error(), ""
+	return "Couldn't run it: " + err.Error(), ""
 }
 
 func (b *tgBot) download(ctx context.Context, token, fileID, ext string) (string, error) {

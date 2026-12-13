@@ -15,8 +15,9 @@ import (
 	"github.com/eyal-gor/p_71_cerver_cli/internal/output"
 )
 
-// Run executes a single prompt on a single CLI. Default cli=claude,
-// default compute=first local-relay or whatever the user pinned.
+// Run executes a single prompt on a single CLI. Without --on / --cli it
+// picks from your priorities (run_auto.go): computers in the network's order,
+// agent tools in your order (cerver prefs), first one that is ready.
 //
 // With --resume <sid> the prompt is sent as a follow-up to an
 // existing session instead of creating a new one. The session keeps
@@ -25,9 +26,9 @@ import (
 // rejected when paired with --resume.
 func Run(args []string) error {
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
-	cli := fs.String("cli", "claude", "CLI to run: claude | codex | grok | freehand")
+	cli := fs.String("cli", "", "CLI to run: claude | codex | grok | freehand (default: your first ready tool, see cerver prefs)")
 	asJSON := fs.Bool("json", false, "Print {session_id, cli, seconds, reply} as JSON (for the Mac app)")
-	on := fs.String("on", "", "Compute name or id to run on (default: first local relay)")
+	on := fs.String("on", "", "Compute name or id to run on (default: your computers in order, main computer first)")
 	bill := fs.String("bill", "", "Billing mode: subscription | api (alias: sub | api)")
 	model := fs.String("model", "", "Model override (e.g. sonnet, opus, gpt-5-codex). Empty = CLI's local default.")
 	// Sentinel 0 means "use the per-CLI default below" — we can't pick
@@ -77,6 +78,27 @@ func Run(args []string) error {
 		return err
 	}
 
+	// Pick computer, tool and model from your priorities (unless all fixed
+	// by flags, or resuming: the session owns those).
+	var choices []runChoice
+	if *resume == "" {
+		pctx, pcancel := context.WithTimeout(context.Background(), 30*time.Second)
+		tok, terr := infisical.LoadRunToken(pctx)
+		if terr == nil && tok != "" {
+			choices, err = planRun(pctx, gateway.New(tok), *on, *cli)
+		}
+		pcancel()
+		if err != nil {
+			return err
+		}
+		if len(choices) > 0 {
+			*cli = choices[0].CLI
+		}
+	}
+	if *cli == "" {
+		*cli = "claude"
+	}
+
 	mode, err := resolveBillingMode(*cli, *bill)
 	if err != nil {
 		return err
@@ -123,6 +145,7 @@ func Run(args []string) error {
 	gw := gateway.New(cerverTok)
 
 	var sessionID string
+	var chosen runChoice
 	cursor := 0
 	if *resume != "" {
 		// Resume path — no session create, no compute pick. POST input
@@ -147,61 +170,81 @@ func Run(args []string) error {
 			}
 		}
 	} else {
-		// Fresh-session path. Pick compute, create session.
-		computeID, err := pickCompute(ctx, gw, *on)
-		if err != nil {
-			return err
-		}
-		// `complete_on_exit: true` used to live here as the "this is a
-		// one-shot, free the relay slot fast" hint. It also (unintentionally)
-		// broke resume: the gateway took a different code path that
-		// didn't record native CLI session ids in metadata, and the
-		// relay deleted its agent record. Dropped — sessions are now
-		// genuinely resumable by default; the relay can still recycle
-		// its in-process slot on CLI exit (separate concern).
-		metadata := map[string]any{
-			"cli_tool": *cli,
-			// Identifies the originating project/client to the gateway so
-			// the dashboard's "Project" column reads "cerver-cli" instead
-			// of blank. Custom projects (e.g. invest-watch's chat panel)
-			// set their own metadata.source value.
-			"source": "cerver-cli",
-		}
-		if *model != "" {
-			metadata["cli_model"] = *model
-		}
-		// Gateway's session-create reads these two keys and forwards
-		// them to the sandbox provisioner (sandbox_relays/manager).
-		// On local-relay computes the keys are inert (the relay
-		// already has your files); on shared providers like Vercel
-		// or E2B the sandbox is cloned at boot.
-		if repoURL != "" {
-			metadata["repo_url"] = repoURL
-			if repoRef != "" {
-				metadata["repo_ref"] = repoRef
+		// Fresh-session path: the first choice that starts.
+		if len(choices) == 0 {
+			computeID, err := pickCompute(ctx, gw, *on)
+			if err != nil {
+				return err
 			}
+			choices = []runChoice{{ComputeID: computeID, CLI: *cli}}
 		}
-		sid, err := gw.CreateSession(ctx, gateway.SessionCreate{
-			SessionType: "coding",
-			Compute:     map[string]any{"compute_id": computeID},
-			Task:        prompt,
-			Workload:    "coding",
-			// Use the first line of the prompt (truncated) as the
-			// session label so the relay TUI's "Cerver sessions" table
-			// shows what each run was actually about instead of a
-			// row of identical "cli-run" labels. Trim at the first
-			// newline so multi-line prompts don't smear across the
-			// column.
-			SessionName: shortPromptLabel(prompt, 48),
-			Metadata:    metadata,
-			// Gateway resolves the agent by id, injects its AGENTS.md,
-			// and applies its config defaults under the explicit fields above.
-			Agent: *agent,
-		})
-		if err != nil {
-			return err
+		for i, ch := range choices {
+			computeID := ch.ComputeID
+			*cli = ch.CLI
+			chosenModel := *model
+			if !passedFlags["model"] && ch.Model != "" {
+				chosenModel = ch.Model
+			}
+			// `complete_on_exit: true` used to live here as the "this is a
+			// one-shot, free the relay slot fast" hint. It also (unintentionally)
+			// broke resume: the gateway took a different code path that
+			// didn't record native CLI session ids in metadata, and the
+			// relay deleted its agent record. Dropped — sessions are now
+			// genuinely resumable by default; the relay can still recycle
+			// its in-process slot on CLI exit (separate concern).
+			metadata := map[string]any{
+				"cli_tool": ch.CLI,
+				// Identifies the originating project/client to the gateway so
+				// the dashboard's "Project" column reads "cerver-cli" instead
+				// of blank. Custom projects (e.g. invest-watch's chat panel)
+				// set their own metadata.source value.
+				"source": "cerver-cli",
+			}
+			if chosenModel != "" {
+				metadata["cli_model"] = chosenModel
+			}
+			// Gateway's session-create reads these two keys and forwards
+			// them to the sandbox provisioner (sandbox_relays/manager).
+			// On local-relay computes the keys are inert (the relay
+			// already has your files); on shared providers like Vercel
+			// or E2B the sandbox is cloned at boot.
+			if repoURL != "" {
+				metadata["repo_url"] = repoURL
+				if repoRef != "" {
+					metadata["repo_ref"] = repoRef
+				}
+			}
+			sid, err := gw.CreateSession(ctx, gateway.SessionCreate{
+				SessionType: "coding",
+				Compute:     map[string]any{"compute_id": computeID},
+				Task:        prompt,
+				Workload:    "coding",
+				// Use the first line of the prompt (truncated) as the
+				// session label so the relay TUI's "Cerver sessions" table
+				// shows what each run was actually about instead of a
+				// row of identical "cli-run" labels. Trim at the first
+				// newline so multi-line prompts don't smear across the
+				// column.
+				SessionName: shortPromptLabel(prompt, 48),
+				Metadata:    metadata,
+				// Gateway resolves the agent by id, injects its AGENTS.md,
+				// and applies its config defaults under the explicit fields above.
+				Agent: *agent,
+			})
+			if err != nil {
+				if i+1 < len(choices) {
+					fmt.Fprintf(os.Stderr, "Couldn't start %s on %s (%v); trying the next one.\n", ch.CLI, ch.Computer, err)
+					continue
+				}
+				return err
+			}
+			sessionID = sid
+			chosen = ch
+			if ch.Computer != "" && !*asJSON {
+				fmt.Fprintf(os.Stderr, "→ %s · %s (%s)\n", ch.Computer, ch.CLI, ch.Why)
+			}
+			break
 		}
-		sessionID = sid
 	}
 
 	if err := gw.SendInput(ctx, sessionID, prompt); err != nil {
@@ -229,6 +272,7 @@ func Run(args []string) error {
 	if *asJSON {
 		return json.NewEncoder(os.Stdout).Encode(map[string]any{
 			"session_id": sessionID, "cli": *cli, "seconds": elapsed, "reply": reply,
+			"computer": chosen.Computer, "why": chosen.Why,
 		})
 	}
 	fmt.Println(output.Header(*cli, elapsed, mode, s.Usage()))
