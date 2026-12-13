@@ -3494,6 +3494,7 @@ let appKinds: [AppKind] = [
 	AppKind(id: "claude-desktop", name: "Claude Desktop", icon: "bubble.left", note: "Claude's chat app gets your computers as tools.", auto: true),
 	AppKind(id: "cursor", name: "Cursor", icon: "cursorarrow.rays", note: "Cursor's agent runs tasks on your computers.", auto: true),
 	AppKind(id: "hermes", name: "Hermes", icon: "message", note: "Your personal agent on WhatsApp or Telegram does real work on your computers.", auto: false),
+	AppKind(id: "telegram", name: "Telegram bot", icon: "paperplane", note: "Message an agent on your computers from Telegram. Disconnect cuts the bot off at once.", auto: true),
 	AppKind(id: "openclaw", name: "OpenClaw", icon: "message.badge", note: "Your personal agent on WhatsApp or Telegram does real work on your computers.", auto: false),
 	AppKind(id: "other", name: "Other app", icon: "app.connected.to.app.below.fill", note: "Anything that can use MCP tools.", auto: false),
 ]
@@ -3582,6 +3583,13 @@ func computesText(_ c: [String]?, _ pool: [PoolPick]) -> String {
 	return cloud ? t + " + cloud" : t
 }
 
+/// The grey line under a signed-in app: computers · how long · last used · sign-ins.
+func signedInLine(_ app: SignedInApp, _ pool: [PoolPick], _ count: Int) -> String {
+	var parts = [computesText(app.computes, pool), endsText(app), agoText(parseISO(app.last_used_at))]
+	if count > 1 { parts.append("\(count) sign-ins") }
+	return parts.joined(separator: " · ")
+}
+
 /// "until removed", "ends today 14:13", "ended 13:13".
 func endsText(_ a: SignedInApp) -> String {
 	guard let e = a.ends else { return "until you remove it" }
@@ -3630,6 +3638,8 @@ final class AppsModel: ObservableObject {
 	@Published var paste: (name: String, text: String)?
 	/// Apps that signed in with Cerver from their own side (ChatGPT, Codex…).
 	@Published var signedIn: [SignedInApp] = []
+	/// Row id → every live sign-in of that app (see refreshSignedIn).
+	@Published var sameApp: [String: [String]] = [:]
 	/// Apps approved on the "Connect with Cerver" page (Kompany…).
 	@Published var granted: [GrantedApp] = []
 	/// Your computers, for the "which computers" menu.
@@ -3656,7 +3666,31 @@ final class AppsModel: ObservableObject {
 		await refreshGranted()
 		guard let d = await gatewayGET("/v2/connected-apps"),
 			let rows = (try? JSONDecoder().decode([String: [SignedInApp]].self, from: d))?["apps"] else { return }
-		signedIn = rows
+		// One row per app. Each sign-in adds a grant, and ended ones used to pile
+		// up (Main Thing four times). An ended grant gives no access, so when the
+		// same app has a live or newer one, the ended one is removed for good.
+		// Live sign-ins of the same app (ChatGPT connected twice) may be two real
+		// connections, so they stay, shown as one row; every change and
+		// Disconnect on that row applies to all of them.
+		var keep: [SignedInApp] = []
+		var ids: [String: [String]] = [:]
+		for (_, group) in Dictionary(grouping: rows, by: { $0.name }) {
+			let live = group.filter { !$0.ended }
+			let newestEnded = group.filter { $0.ended }.max { ($0.ends ?? .distantPast) < ($1.ends ?? .distantPast) }
+			let shown = live.isEmpty ? (newestEnded.map { [$0] } ?? []) : live
+			for stale in group where !shown.contains(where: { $0.id == stale.id }) {
+				_ = await gatewayRequest("DELETE", "/v2/connected-apps/" + stale.id)
+			}
+			// The row shows the one used last (or ending last).
+			guard let lead = shown.max(by: { (parseISO($0.last_used_at) ?? $0.ends ?? .distantFuture) < (parseISO($1.last_used_at) ?? $1.ends ?? .distantFuture) }) else { continue }
+			keep.append(lead)
+			ids[lead.id] = shown.map { $0.id }
+		}
+		sameApp = ids
+		signedIn = keep.sorted { a, b in
+			if a.ended != b.ended { return !a.ended }
+			return (parseISO(a.last_used_at) ?? a.ends ?? .distantPast) > (parseISO(b.last_used_at) ?? b.ends ?? .distantPast)
+		}
 		if let p = await gatewayGET("/v2/pool"),
 			let j = try? JSONSerialization.jsonObject(with: p) as? [String: Any],
 			let ms = j["machines"] as? [[String: Any]] {
@@ -3671,7 +3705,7 @@ final class AppsModel: ObservableObject {
 		busy = app.id; error = nil
 		defer { busy = nil }
 		let b = try? JSONSerialization.data(withJSONObject: body)
-		if await gatewayRequest("PATCH", "/v2/connected-apps/" + app.id, body: b) == nil {
+		for id in sameApp[app.id] ?? [app.id] where await gatewayRequest("PATCH", "/v2/connected-apps/" + id, body: b) == nil {
 			error = "Couldn't change \(what) for \(app.name). Try again."
 		}
 		await refreshSignedIn()
@@ -3691,7 +3725,7 @@ final class AppsModel: ObservableObject {
 		busy = app.id; error = nil
 		defer { busy = nil }
 		let body = try? JSONSerialization.data(withJSONObject: ["access": access])
-		if await gatewayRequest("PATCH", "/v2/connected-apps/" + app.id, body: body) == nil {
+		for id in sameApp[app.id] ?? [app.id] where await gatewayRequest("PATCH", "/v2/connected-apps/" + id, body: body) == nil {
 			error = "Couldn't change what \(app.name) can do. Try again."
 		}
 		await refreshSignedIn()
@@ -3700,7 +3734,7 @@ final class AppsModel: ObservableObject {
 	func disconnect(_ app: SignedInApp) async {
 		busy = app.id; error = nil
 		defer { busy = nil }
-		if await gatewayRequest("DELETE", "/v2/connected-apps/" + app.id) == nil {
+		for id in sameApp[app.id] ?? [app.id] where await gatewayRequest("DELETE", "/v2/connected-apps/" + id) == nil {
 			error = "Couldn't disconnect \(app.name). Try again."
 		}
 		await refreshSignedIn()
@@ -3821,6 +3855,14 @@ func setUpApp(_ id: String, key: String) -> String? {
 		return editMCPFile(claudeDesktopConfig, key: key) ? nil : "Couldn't update Claude Desktop's settings file."
 	case "cursor":
 		return editMCPFile(cursorConfig, key: key) ? nil : "Couldn't update Cursor's settings file."
+	case "telegram":
+		// The bot (cerver_telegram.py) runs with this key and nothing else, so
+		// Disconnect, which deletes the key, cuts it off.
+		let path = NSHomeDirectory() + "/.cerver/telegram.key"
+		guard FileManager.default.createFile(atPath: path, contents: Data(key.utf8), attributes: [.posixPermissions: 0o600]) else {
+			return "Couldn't save the Telegram bot's key."
+		}
+		return nil
 	default:
 		return ""
 	}
@@ -3831,6 +3873,7 @@ func tearDownApp(_ id: String) {
 	case "claude-code": _ = shell("claude mcp remove cerver -s user")
 	case "claude-desktop": _ = editMCPFile(claudeDesktopConfig, key: nil)
 	case "cursor": _ = editMCPFile(cursorConfig, key: nil)
+	case "telegram": try? FileManager.default.removeItem(atPath: NSHomeDirectory() + "/.cerver/telegram.key")
 	default: break
 	}
 }
@@ -3850,15 +3893,26 @@ struct ConnectorsPage: View {
 	@ObservedObject var a: AppsModel
 	@State private var copied = false
 
+	/// Apps connected from this Mac; Kompany's key row is left out when Kompany
+	/// also shows as an approved app, so it appears once.
+	var localApps: [ConnectedApp] {
+		a.apps.filter { !($0.id == "kompany" && a.granted.contains { $0.app == "Kompany" }) }
+	}
+
 	var body: some View {
 		PageLayout(title: "Connectors", subtitle: "Apps that use your compute pool. Each one asks Cerver for work; it runs on your computers, with your own Claude and Codex logins.") {
-			Text("Connected").font(.system(size: 17, weight: .semibold))
+			// One list, whichever side the connection started from: apps you
+			// connected here (Claude Code, Telegram bot...) and apps that signed in
+			// with Cerver (ChatGPT, Kompany...). Each row can be cut off in one click.
+			Text("Apps with access").font(.system(size: 17, weight: .semibold))
+			Text("Everything that can use your computers. Disconnect any of them and it loses access at once.")
+				.font(.callout).foregroundStyle(.secondary)
 			Card {
-				if a.apps.isEmpty {
-					Text(a.loaded ? "No apps connected yet. Connect one below." : "Loading…")
+				if localApps.isEmpty && a.signedIn.isEmpty && a.granted.isEmpty {
+					Text(a.loaded ? "No apps have access yet. Connect one below." : "Loading…")
 						.foregroundStyle(.secondary).padding(16)
 				}
-				ForEach(Array(a.apps.enumerated()), id: \.element.id) { i, app in
+				ForEach(Array(localApps.enumerated()), id: \.element.id) { i, app in
 					if i > 0 { Divider().padding(.leading, 16) }
 					HStack(spacing: 12) {
 						Image(systemName: app.icon).frame(width: 22).foregroundStyle(.secondary)
@@ -3875,15 +3929,9 @@ struct ConnectorsPage: View {
 					}
 					.padding(.horizontal, 16).padding(.vertical, 12)
 				}
-			}
-
-			if !a.signedIn.isEmpty || !a.granted.isEmpty {
-				Text("Signed in with Cerver").font(.system(size: 17, weight: .semibold)).padding(.top, 6)
-				Text("Apps that connected from their side, like ChatGPT or Kompany. Choose what each can do, or disconnect it. Changes apply within a minute.")
-					.font(.callout).foregroundStyle(.secondary)
-				Card {
+				do {
 					ForEach(Array(a.granted.enumerated()), id: \.element.id) { i, g in
-						if i > 0 { Divider().padding(.leading, 16) }
+						if i > 0 || !localApps.isEmpty { Divider().padding(.leading, 16) }
 						HStack(alignment: .firstTextBaseline, spacing: 10) {
 							Image(systemName: "checkmark.shield").frame(width: 22).foregroundStyle(.secondary)
 							VStack(alignment: .leading, spacing: 3) {
@@ -3902,7 +3950,7 @@ struct ConnectorsPage: View {
 						.padding(.horizontal, 16).padding(.vertical, 12)
 					}
 					ForEach(Array(a.signedIn.enumerated()), id: \.element.id) { i, app in
-						if i > 0 || !a.granted.isEmpty { Divider().padding(.leading, 16) }
+						if i > 0 || !a.granted.isEmpty || !localApps.isEmpty { Divider().padding(.leading, 16) }
 						VStack(alignment: .leading, spacing: 10) {
 							HStack(alignment: .firstTextBaseline, spacing: 10) {
 								Image(systemName: app.access == "look" ? "eye" : "bolt.horizontal").frame(width: 22).foregroundStyle(.secondary)
@@ -3910,7 +3958,7 @@ struct ConnectorsPage: View {
 									Text(app.name).font(.system(size: 14, weight: .medium)).lineLimit(1)
 									Text(app.ended
 										? "Access ended " + endsText(app).replacingOccurrences(of: "ended ", with: "at ") + ". Give it more time below, or remove it."
-										: computesText(app.computes, a.pool) + " · " + endsText(app) + " · " + agoText(parseISO(app.last_used_at)))
+										: signedInLine(app, a.pool, a.sameApp[app.id]?.count ?? 1))
 										.font(.system(size: 12)).foregroundStyle(app.ended ? .red : .secondary)
 										.fixedSize(horizontal: false, vertical: true)
 								}

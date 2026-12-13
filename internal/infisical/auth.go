@@ -82,6 +82,11 @@ func LoadConfig() (*Config, error) {
 // Returns empty string + nil error if neither source has a token (caller
 // can surface a "run cerver-relay's installer first" hint).
 func LoadCerverToken(ctx context.Context) (string, error) {
+	// A key handed in by whoever started this command (a bot or app with a key
+	// of its own, so revoking that key cuts off only that app) wins.
+	if tok := os.Getenv("CERVER_API_KEY"); tok != "" {
+		return tok, nil
+	}
 	if tok := readCerverEnv(); tok != "" {
 		return tok, nil
 	}
@@ -100,6 +105,9 @@ func LoadCerverToken(ctx context.Context) (string, error) {
 // token if no project key is configured yet — that fallback stops working once the
 // gateway enforces project-scoped session-create, which is the point.
 func LoadRunToken(ctx context.Context) (string, error) {
+	if tok := os.Getenv("CERVER_API_KEY"); tok != "" {
+		return tok, nil
+	}
 	if k := readCerverEnvKey("CERVER_CLI_PROJECT_KEY"); k != "" {
 		return k, nil
 	}
