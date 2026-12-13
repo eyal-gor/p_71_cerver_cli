@@ -26,7 +26,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/eyal-gor/p_71_cerver_cli/internal/gateway"
@@ -95,13 +94,7 @@ func (b *tgBot) saveState(s tgState) {
 
 // giveToOwner: this service runs as admin; files it makes in the person's
 // home belong to the person, so their own tools can read them.
-func (b *tgBot) giveToOwner(path string) {
-	if fi, err := os.Stat(b.home); err == nil {
-		if st, ok := fi.Sys().(*syscall.Stat_t); ok {
-			_ = os.Chown(path, int(st.Uid), int(st.Gid))
-		}
-	}
-}
+func (b *tgBot) giveToOwner(path string) { chownLike(path, b.home) }
 
 func (b *tgBot) config(ctx context.Context) (*tgConfig, error) {
 	var c tgConfig
@@ -162,8 +155,12 @@ func (b *tgBot) run(ctx context.Context) {
 }
 
 type tgMessage struct {
-	Chat    struct{ ID int64 `json:"id"` } `json:"chat"`
-	From    *struct{ ID int64 `json:"id"` } `json:"from"`
+	Chat struct {
+		ID int64 `json:"id"`
+	} `json:"chat"`
+	From *struct {
+		ID int64 `json:"id"`
+	} `json:"from"`
 	Text    string `json:"text"`
 	Caption string `json:"caption"`
 	Photo   []struct {
@@ -308,11 +305,7 @@ func (b *tgBot) ask(ctx context.Context, text, on, session string) (string, stri
 		defer cancel()
 		cmd := exec.CommandContext(c, exe, append([]string{"run", "--json", "--timeout", "600"}, args...)...)
 		cmd.Env = append(os.Environ(), "HOME="+b.home)
-		if fi, err := os.Stat(b.home); err == nil {
-			if st, ok := fi.Sys().(*syscall.Stat_t); ok && os.Geteuid() == 0 {
-				cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: st.Uid, Gid: st.Gid}}
-			}
-		}
+		runAsOwnerOf(cmd, b.home)
 		var out, errb bytes.Buffer
 		cmd.Stdout, cmd.Stderr = &out, &errb
 		_ = cmd.Run()
