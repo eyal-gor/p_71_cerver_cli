@@ -136,6 +136,9 @@ type CheckInAnswer struct {
 		Offer bool   `json:"offer"`
 		Via   string `json:"via"`
 	} `json:"exit"`
+	// Main: this is the network's main computer (on the most; runs always-on
+	// jobs like the Telegram bot). False from an older gateway.
+	Main bool `json:"main"`
 }
 
 type peerState struct {

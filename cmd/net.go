@@ -55,13 +55,15 @@ func Net(args []string) error {
 		return netShare(args)
 	case "access":
 		return netAccess(args)
+	case "telegram":
+		return netTelegram(args)
 	case "rm", "remove":
 		if len(args) != 1 {
 			return fmt.Errorf("usage: cerver net rm <name|address>")
 		}
 		return netRemove(args[0])
 	default:
-		return fmt.Errorf("unknown: cerver net %s (try: up, install, uninstall, status, phone, share, access, rm)", sub)
+		return fmt.Errorf("unknown: cerver net %s (try: up, install, uninstall, status, phone, share, access, telegram, rm)", sub)
 	}
 }
 
@@ -217,6 +219,8 @@ func netUp(args []string) error {
 	defer wgnet.WriteHosts(hostsFile, "")
 	writeNetStatus(*name, ip, false, node.Status(), node.Answer.Pending)
 	defer os.Remove(netStatusFile)
+	tg := newTgBot(gw, home, func(f string, a ...any) { fmt.Printf(f+"\n", a...) })
+	tg.setMain(ctx, node.Answer.Main) // the main computer runs your Telegram bot
 	fmt.Printf("%s is on your Cerver network at %s (interface %s). Ctrl-C to leave.\n", *name, ip, ifname)
 	pending := node.Answer.Pending
 	if pending {
@@ -251,6 +255,7 @@ func netUp(args []string) error {
 					fmt.Println("Approved. This device is now on your network.")
 				}
 				pending = node.Answer.Pending
+				tg.setMain(ctx, node.Answer.Main)
 				applyInbound(filter, node.Answer)
 				updateNames(*name, node)
 				// The gateway can change how often to check in (5 s since add-ons).
