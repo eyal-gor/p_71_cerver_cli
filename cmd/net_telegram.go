@@ -7,7 +7,8 @@ package cmd
 // It fetches the bot's token from Cerver when it becomes main and once a
 // minute after (never per message), then talks to Telegram itself: messages
 // go Telegram → this computer → Claude Code here, never through Cerver's
-// servers. Photos are saved here and handed to Claude with the text. If the
+// servers. Photos are saved here and handed to Claude with the text; voice
+// messages are turned into text here (net_telegram_voice.go). If the
 // owner removes the bot in the app, the token is gone at the next look and
 // this stops. If another computer becomes main, this one stops and that one
 // starts; Telegram keeps unread messages for a day, so none are lost.
@@ -174,7 +175,13 @@ type tgMessage struct {
 		FileID string `json:"file_id"`
 		Size   int    `json:"file_size"`
 	} `json:"photo"`
-	Voice    *struct{} `json:"voice"`
+	Voice *struct {
+		FileID string `json:"file_id"`
+	} `json:"voice"`
+	Audio *struct {
+		FileID   string `json:"file_id"`
+		FileName string `json:"file_name"`
+	} `json:"audio"`
 	Document *struct {
 		FileID   string `json:"file_id"`
 		FileName string `json:"file_name"`
@@ -230,7 +237,7 @@ func (b *tgBot) handle(ctx context.Context, cfg *tgConfig, m *tgMessage) {
 	key := strconv.FormatInt(chat, 10)
 	switch {
 	case text == "/start":
-		b.send(ctx, cfg.Token, chat, "Ask me anything. Send a photo with a question too. /new starts over, /on <computer> switches computer.")
+		b.send(ctx, cfg.Token, chat, "Ask me anything, by text or voice. Send a photo with a question too. /new starts over, /on <computer> switches computer.")
 		return
 	case text == "/new":
 		delete(st.Sessions, key)
@@ -265,9 +272,26 @@ func (b *tgBot) handle(ctx context.Context, cfg *tgConfig, m *tgMessage) {
 			saved = append(saved, p)
 		}
 	}
-	if m.Voice != nil && text == "" {
-		b.send(ctx, cfg.Token, chat, "Voice messages aren't passed on yet. Send text, a photo or a file.")
-		return
+	// Voice: turned into text here, shown back, then asked like a typed message.
+	if m.Voice != nil || m.Audio != nil {
+		id, ext := "", ".ogg"
+		if m.Voice != nil {
+			id = m.Voice.FileID
+		} else {
+			id, ext = m.Audio.FileID, firstNonEmpty(filepath.Ext(m.Audio.FileName), ".ogg")
+		}
+		_ = tgCall(ctx, cfg.Token, "sendChatAction", url.Values{"chat_id": {key}, "action": {"typing"}}, nil)
+		p, err := b.download(ctx, cfg.Token, id, ext)
+		var heard string
+		if err == nil {
+			heard, err = b.transcribe(ctx, p)
+		}
+		if err != nil {
+			b.send(ctx, cfg.Token, chat, "Couldn't use that voice message: "+err.Error())
+			return
+		}
+		b.send(ctx, cfg.Token, chat, "🎤 "+heard)
+		text = strings.TrimSpace(text + "\n\n" + heard)
 	}
 	if len(saved) > 0 {
 		if text == "" {
@@ -419,6 +443,7 @@ func sleepCtx(ctx context.Context, d time.Duration) {
 //
 //	cerver net telegram            # is it set up, paired, which computer runs it
 //	cerver net telegram set        # paste the token from @BotFather (read from stdin, not the command line)
+//	cerver net telegram voice      # set up voice messages on this computer (local speech-to-text)
 //	cerver net telegram rm         # stop it and delete the token from Cerver
 func netTelegram(args []string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -446,6 +471,8 @@ func netTelegram(args []string) error {
 		fmt.Printf("\nSet: @%s. To pair, open https://t.me/%s?start=%s and tap Start (or send it %s).\n", r.Bot, r.Bot, r.PairCode, r.PairCode)
 		fmt.Println("Your main computer answers (within a minute). The token is stored encrypted at Cerver; only your main computer gets it.")
 		return nil
+	case "voice":
+		return netTelegramVoice()
 	case "rm", "remove":
 		var r struct {
 			Say string `json:"say"`
@@ -490,5 +517,5 @@ func netTelegram(args []string) error {
 		}
 		return nil
 	}
-	return fmt.Errorf("usage: cerver net telegram [set|rm]")
+	return fmt.Errorf("usage: cerver net telegram [set|voice|rm]")
 }
