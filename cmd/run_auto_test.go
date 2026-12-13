@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -46,5 +47,18 @@ func TestAutoChoicesRespectsFlags(t *testing.T) {
 	}
 	if n := len(autoChoices(computes, nil, runPrefs{}, "", "grok", now)); n != 0 {
 		t.Fatalf("grok isn't ready anywhere, got %d choices", n)
+	}
+}
+
+func TestNotSignedIn(t *testing.T) {
+	for _, r := range []string{"Invalid API key · Please run /login", "Not logged in · Please run /login", "OAuth token has expired. Please run /login"} {
+		if !notSignedIn(r) {
+			t.Fatalf("missed %q", r)
+		}
+	}
+	for _, r := range []string{"pong", "", "To log in to your bank, open the app. " + strings.Repeat("x", 400)} {
+		if notSignedIn(r) {
+			t.Fatalf("false alarm on %q", r)
+		}
 	}
 }

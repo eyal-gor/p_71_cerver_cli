@@ -196,3 +196,30 @@ func Prefs(args []string) error {
 	fmt.Println("Used by `cerver run` (and the Telegram bot) when you don't pass --on / --cli.")
 	return nil
 }
+
+// notSignedIn: the whole reply is an agent's "log in first" message (short,
+// so a real answer that mentions logging in doesn't count). Pure, for tests.
+func notSignedIn(reply string) bool {
+	r := strings.ToLower(strings.TrimSpace(reply))
+	if r == "" || len(r) > 300 {
+		return false
+	}
+	for _, p := range []string{"please run /login", "not logged in", "invalid api key", "oauth token has expired", "please log in", "please sign in", "run codex login", "401 unauthorized"} {
+		if strings.Contains(r, p) {
+			return true
+		}
+	}
+	return false
+}
+
+func toolLabel(cli string) string {
+	switch cli {
+	case "claude":
+		return "Claude Code"
+	case "codex":
+		return "Codex"
+	case "grok":
+		return "Grok"
+	}
+	return cli
+}

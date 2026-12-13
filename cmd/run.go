@@ -269,6 +269,12 @@ func Run(args []string) error {
 			s, reply = again, again.LastAssistantText()
 		}
 	}
+	// An agent that isn't signed in answers with its login error as if it
+	// were the reply. Say what to do instead.
+	if notSignedIn(reply) {
+		where := firstNonEmpty(chosen.Computer, "that computer")
+		return fmt.Errorf("%s isn't signed in on %s. Open a terminal there and run `%s` once to sign in with your plan, or put another tool first: cerver prefs tools codex,claude", toolLabel(*cli), where, *cli)
+	}
 	if *asJSON {
 		return json.NewEncoder(os.Stdout).Encode(map[string]any{
 			"session_id": sessionID, "cli": *cli, "seconds": elapsed, "reply": reply,
