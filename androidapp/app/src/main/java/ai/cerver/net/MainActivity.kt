@@ -559,10 +559,11 @@ class MainActivity : ComponentActivity() {
                         },
                         fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
                     )
-                    // On the network but out of the pool: its agent runner is stuck.
-                    if (Net.runnerStuck(c, pool.computers)) {
+                    // Every computer that runs agents can have its runner restarted
+                    // from here; when it's on the network but out of the pool, say so.
+                    Net.poolOf(c, pool.computers)?.let { p ->
                         TextButton(onClick = { restartRunner(c) }, contentPadding = PaddingValues(0.dp)) {
-                            Text("Agents off · Restart runner", fontSize = 13.sp)
+                            Text(if (c.online && !p.online) "Agents off · Restart runner" else "Restart runner", fontSize = 13.sp)
                         }
                     }
                 }

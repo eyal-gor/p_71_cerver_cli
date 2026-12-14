@@ -99,9 +99,9 @@ object Net {
             .fold({ it.ifEmpty { "Restarting. It shows as online in a minute." } }, { "Couldn't restart it: ${it.message ?: "no connection"}" })
     }
 
-    /** A computer on your network whose runner is out of your pool, matched by name. */
-    fun runnerStuck(c: Computer, pool: List<PoolComputer>): Boolean =
-        c.online && pool.any { !it.online && (it.name.equals(c.name, ignoreCase = true) || hostName(it.name) == c.host) }
+    /** This network computer's place in your pool (where agents run), matched by name. */
+    fun poolOf(c: Computer, pool: List<PoolComputer>): PoolComputer? =
+        pool.firstOrNull { it.name.equals(c.name, ignoreCase = true) || hostName(it.name) == c.host }
 
     // ---- phone asks: requests from your computers (see Asks.kt) ----
 
