@@ -139,6 +139,9 @@ type CheckInAnswer struct {
 	// Main: this is the network's main computer (on the most; runs always-on
 	// jobs like the Telegram bot). False from an older gateway.
 	Main bool `json:"main"`
+	// RestartRunnerAt: the owner asked this device to restart its agent
+	// runner (from another device), at this time. Empty when not asked lately.
+	RestartRunnerAt string `json:"restart_runner_at,omitempty"`
 }
 
 type peerState struct {

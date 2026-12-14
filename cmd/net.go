@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"github.com/eyal-gor/p_71_cerver_cli/internal/version"
+	"net/url"
 
 	"context"
 	"encoding/json"
@@ -31,6 +32,7 @@ import (
 //	sudo cerver net up [--name laptop]   # join: this device gets 100.96.x.y
 //	cerver net                           # your devices and their addresses
 //	cerver net rm <name|address>         # take a device out
+//	cerver net restart-runner <name>     # restart that device's agent runner, through its network service
 //	cerver net share <file>              # a link + QR your other devices can download from
 //
 // Devices talk to each other directly, encrypted. Cerver's gateway only swaps
@@ -62,8 +64,13 @@ func Net(args []string) error {
 			return fmt.Errorf("usage: cerver net rm <name|address>")
 		}
 		return netRemove(args[0])
+	case "restart-runner":
+		if len(args) != 1 {
+			return fmt.Errorf("usage: cerver net restart-runner <name|address>")
+		}
+		return netRestartRunner(args[0])
 	default:
-		return fmt.Errorf("unknown: cerver net %s (try: up, install, uninstall, status, phone, share, access, telegram, rm)", sub)
+		return fmt.Errorf("unknown: cerver net %s (try: up, install, uninstall, status, phone, share, access, telegram, rm, restart-runner)", sub)
 	}
 }
 
@@ -128,6 +135,27 @@ func netRemove(id string) error {
 		return err
 	}
 	fmt.Printf("Removed %s\n", strings.Join(out.Removed, ", "))
+	return nil
+}
+
+// netRestartRunner asks one of your devices to restart its agent runner. Its
+// network service (admin) does it as you at its next check-in, so it works
+// while the runner itself is stuck.
+func netRestartRunner(id string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	gw, err := netGateway(ctx)
+	if err != nil {
+		return err
+	}
+	var out struct {
+		Name string `json:"name"`
+		Say  string `json:"say"`
+	}
+	if err := gw.Do(ctx, "POST", "/v2/net/nodes/"+url.PathEscape(id)+"/restart-runner", nil, &out); err != nil {
+		return err
+	}
+	fmt.Printf("%s: %s\n", out.Name, out.Say)
 	return nil
 }
 
@@ -221,6 +249,8 @@ func netUp(args []string) error {
 	defer os.Remove(netStatusFile)
 	tg := newTgBot(gw, home, func(f string, a ...any) { fmt.Printf(f+"\n", a...) })
 	tg.setMain(ctx, node.Answer.Main) // the main computer runs your Telegram bot
+	runner := newRunnerWatch(gw, home, func(f string, a ...any) { fmt.Printf(f+"\n", a...) })
+	runner.requested(node.Answer.RestartRunnerAt)
 	fmt.Printf("%s is on your Cerver network at %s (interface %s). Ctrl-C to leave.\n", *name, ip, ifname)
 	pending := node.Answer.Pending
 	if pending {
@@ -256,6 +286,7 @@ func netUp(args []string) error {
 				}
 				pending = node.Answer.Pending
 				tg.setMain(ctx, node.Answer.Main)
+				runner.requested(node.Answer.RestartRunnerAt)
 				applyInbound(filter, node.Answer)
 				updateNames(*name, node)
 				// The gateway can change how often to check in (5 s since add-ons).
@@ -288,6 +319,7 @@ func netUp(args []string) error {
 				return nil
 			}
 		case <-report.C:
+			go runner.check(ctx) // restart the agent runner if it has been down for minutes
 			for _, s := range node.Status() {
 				if !s.Connected {
 					fmt.Printf("Still can't reach %s (%s); last tried %s\n", s.Name, s.IP, s.Endpoint)

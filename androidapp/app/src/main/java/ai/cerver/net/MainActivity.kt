@@ -19,6 +19,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.lifecycle.lifecycleScope
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -77,6 +79,33 @@ class MainActivity : ComponentActivity() {
     private val askVpn = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
         if (r.resultCode == RESULT_OK) Net.connect()
         else Toast.makeText(this, "Android needs your OK to connect", Toast.LENGTH_SHORT).show()
+    }
+
+    // Restart runner: the phone's screen lock first, then ask that computer's
+    // network service to restart its agent runner.
+    private var restarting: Computer? = null
+    private val confirmRestart = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
+        val c = restarting ?: return@registerForActivityResult
+        restarting = null
+        if (r.resultCode == RESULT_OK) restartNow(c)
+    }
+
+    private fun restartRunner(c: Computer) {
+        val km = getSystemService(android.app.KeyguardManager::class.java)
+        @Suppress("DEPRECATION")
+        val ask = km?.takeIf { it.isDeviceSecure }?.createConfirmDeviceCredentialIntent(
+            "Restart the agent runner on ${c.name}", "Its Cerver network restarts it. Agents can run on it again in about a minute.",
+        )
+        if (ask == null) restartNow(c) else { restarting = c; confirmRestart.launch(ask) }
+    }
+
+    private fun restartNow(c: Computer) {
+        lifecycleScope.launch {
+            val say = Net.restartRunner(c.ip)
+            Toast.makeText(this@MainActivity, "${c.name}: $say", Toast.LENGTH_LONG).show()
+            kotlinx.coroutines.delay(45_000)
+            AskComputer.loadComputers()
+        }
     }
 
     // Phone asks: the picker for the ask being answered.
@@ -510,6 +539,7 @@ class MainActivity : ComponentActivity() {
         if (s.computers.isEmpty()) {
             Text("None yet. Install Cerver on a computer and run: sudo cerver net up", fontSize = 15.sp)
         }
+        val pool by AskComputer.state.collectAsState()
         s.computers.forEach { c ->
             Row(
                 Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surface)
@@ -529,6 +559,12 @@ class MainActivity : ComponentActivity() {
                         },
                         fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
                     )
+                    // On the network but out of the pool: its agent runner is stuck.
+                    if (Net.runnerStuck(c, pool.computers)) {
+                        TextButton(onClick = { restartRunner(c) }, contentPadding = PaddingValues(0.dp)) {
+                            Text("Agents off · Restart runner", fontSize = 13.sp)
+                        }
+                    }
                 }
                 Text(c.host.ifEmpty { c.ip }, fontFamily = FontFamily.Monospace, fontSize = 14.sp)
             }

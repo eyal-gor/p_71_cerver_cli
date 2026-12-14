@@ -10,6 +10,7 @@
 // Build: ./build.sh  →  build/Cerver.app
 
 import AppKit
+import LocalAuthentication
 import MapKit
 import ServiceManagement
 import SwiftUI
@@ -764,11 +765,59 @@ func gatewayGET(_ path: String) async -> Data? { await gatewayRequest("GET", pat
 /// Right-click a device → Remove from Network. Its key stops working on your
 /// network at once; if it tries to come back, it waits for your approval.
 @ViewBuilder func removeMenu(_ c: Computer, _ m: Model) -> some View {
+	if canRestartRunner(c) {
+		Button("Restart Agent Runner on \(c.name)…") { confirmRestartRunner(c, m) }
+		Divider()
+	}
 	if c.pool?.compute_id != nil, !c.isThisMac {
 		Button("Remove \(c.name) from Pool…", role: .destructive) { confirmRemoveFromPool(c, m) }
 	}
 	if let n = c.net, !c.isThisMac {
 		Button("Remove \(n.label ?? n.name) from Network…", role: .destructive) { confirmRemove(c, m) }
+	}
+}
+
+/// Another of your computers whose agent runner can be restarted from here:
+/// it's in your pool and on your network (its network service does the restart).
+func canRestartRunner(_ c: Computer) -> Bool {
+	c.pool != nil && c.net != nil && !c.isThisMac && !c.isPhone
+}
+
+/// Restart the agent runner on another of your computers, through its network
+/// service (it runs as admin there, so it works while the runner is stuck).
+/// Asks for Touch ID (or this Mac's password) first.
+@MainActor func confirmRestartRunner(_ c: Computer, _ m: Model) {
+	guard let n = c.net else { return }
+	let ctx = LAContext()
+	var err: NSError?
+	let policy: LAPolicy = .deviceOwnerAuthentication  // Touch ID, or this Mac's password
+	guard ctx.canEvaluatePolicy(policy, error: &err) else {
+		restartRunnerNow(c, n, m)
+		return
+	}
+	ctx.evaluatePolicy(policy, localizedReason: "restart the agent runner on \(c.name)") { ok, _ in
+		guard ok else { return }
+		Task { @MainActor in restartRunnerNow(c, n, m) }
+	}
+}
+
+@MainActor func restartRunnerNow(_ c: Computer, _ n: NetNode, _ m: Model) {
+	Task {
+		struct Out: Decodable { let say: String? }
+		let data = await gatewayRequest("POST", "/v2/net/nodes/\(n.ip)/restart-runner")
+		let say = data.flatMap { try? JSONDecoder().decode(Out.self, from: $0) }?.say
+		await MainActor.run {
+			let a = NSAlert()
+			if data != nil {
+				a.messageText = "Restarting the agent runner on \(c.name)"
+				a.informativeText = (say ?? "It restarts within a few seconds.") + " It shows as online in your pool about a minute later."
+			} else {
+				a.messageText = "Couldn't restart the agent runner on \(c.name)"
+				a.informativeText = "Check your connection and try again."
+			}
+			a.runModal()
+			DispatchQueue.main.asyncAfter(deadline: .now() + 45) { m.refreshPool(force: true) }
+		}
 	}
 }
 
@@ -1708,6 +1757,12 @@ struct PoolPage: View {
 								VStack(alignment: .leading, spacing: 3) {
 									StatusPill(text: agentsStatus(c).0, color: agentsStatus(c).1).fixedSize()
 									Text(c.isPhone ? "reaches your computers" : running(c)).font(.system(size: 11).monospacedDigit()).foregroundStyle(.secondary).fixedSize()
+									// Out of the pool while its network is on: the runner is stuck, not the computer.
+									if canRestartRunner(c), c.pool?.online == false, c.net?.online == true {
+										Button("Restart runner") { confirmRestartRunner(c, m) }
+											.buttonStyle(.link).font(.system(size: 11)).fixedSize()
+											.help("Restarts the agent runner on \(c.name) through its Cerver network. Asks for Touch ID.")
+									}
 								}
 								VStack(alignment: .leading, spacing: 3) {
 									StatusPill(text: networkStatus(c, peer: peer(c)).0.hasPrefix("On") ? "On" : "Off", color: networkStatus(c, peer: peer(c)).1).fixedSize()

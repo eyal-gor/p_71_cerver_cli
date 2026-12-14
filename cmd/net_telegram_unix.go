@@ -26,3 +26,13 @@ func runAsOwnerOf(cmd *exec.Cmd, home string) {
 		}
 	}
 }
+
+// ownerUID is the user id of whoever owns home.
+func ownerUID(home string) int {
+	if fi, err := os.Stat(home); err == nil {
+		if st, ok := fi.Sys().(*syscall.Stat_t); ok {
+			return int(st.Uid)
+		}
+	}
+	return os.Getuid()
+}

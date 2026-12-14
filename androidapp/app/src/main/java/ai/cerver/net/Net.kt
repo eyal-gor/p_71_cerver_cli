@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -88,6 +89,19 @@ object Net {
     private val prefs by lazy { app.getSharedPreferences("cerver", Context.MODE_PRIVATE) }
 
     internal fun api(method: String, path: String, key: String?, body: JSONObject? = null) = Api.call(method, path, key, body)
+
+    /** Restart the agent runner on one of your computers, through its network
+     *  service (it runs as admin there, so this works while the runner is stuck).
+     *  Answers with what Cerver says, or why it failed. */
+    suspend fun restartRunner(ip: String): String = withContext(Dispatchers.IO) {
+        val key = prefs.getString("api_key", null) ?: return@withContext "Sign in first."
+        runCatching { Api.call("POST", "/v2/net/nodes/$ip/restart-runner", key).optString("say") }
+            .fold({ it.ifEmpty { "Restarting. It shows as online in a minute." } }, { "Couldn't restart it: ${it.message ?: "no connection"}" })
+    }
+
+    /** A computer on your network whose runner is out of your pool, matched by name. */
+    fun runnerStuck(c: Computer, pool: List<PoolComputer>): Boolean =
+        c.online && pool.any { !it.online && (it.name.equals(c.name, ignoreCase = true) || hostName(it.name) == c.host) }
 
     // ---- phone asks: requests from your computers (see Asks.kt) ----
 
