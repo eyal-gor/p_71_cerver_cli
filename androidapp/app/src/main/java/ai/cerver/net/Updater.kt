@@ -36,23 +36,35 @@ object Updater {
 
     val current: String get() = BuildConfig.VERSION_NAME
 
-    fun check(quiet: Boolean = true) {
+    /** Quiet: on app open, only shows the Update bar when there is one.
+     *  From the menu (ctx given): says what it found right away, and when a
+     *  newer version is out it starts downloading it at once. */
+    fun check(quiet: Boolean = true, ctx: Context? = null) {
         scope.launch {
             _state.value = _state.value.copy(checking = true, message = null)
+            if (ctx != null) say(ctx, "Checking for updates…")
             try {
                 val c = URL(INFO + "?v=" + System.currentTimeMillis()).openConnection() as HttpURLConnection
                 c.connectTimeout = 10_000; c.readTimeout = 10_000
+                c.useCaches = false
                 val j = JSONObject(c.inputStream.bufferedReader().use { it.readText() })
                 if (j.optInt("version_code") > BuildConfig.VERSION_CODE) {
                     url = j.optString("url").let { if (it.startsWith("http")) it else "https://cerver.ai$it" }
                     _state.value = UpdateState(latest = j.optString("version"))
+                    if (ctx != null) { say(ctx, "Downloading ${j.optString("version")}…"); update(ctx) }
                 } else {
-                    _state.value = UpdateState(message = if (quiet) null else "You have the latest version ($current).")
+                    _state.value = UpdateState()
+                    if (ctx != null) say(ctx, "You have the latest version ($current).")
                 }
             } catch (e: Exception) {
-                _state.value = UpdateState(message = if (quiet) null else "Couldn't check for updates. Try again.")
+                _state.value = UpdateState()
+                if (ctx != null) say(ctx, "Couldn't check for updates: ${e.message ?: "no connection"}. Try again.")
             }
         }
+    }
+
+    private suspend fun say(ctx: Context, text: String) = withContext(Dispatchers.Main) {
+        android.widget.Toast.makeText(ctx, text, android.widget.Toast.LENGTH_LONG).show()
     }
 
     fun update(ctx: Context) {
@@ -86,7 +98,8 @@ object Updater {
                 }
                 _state.value = _state.value.copy(progress = null)
             } catch (e: Exception) {
-                _state.value = _state.value.copy(progress = null, message = "The download failed. Try again.")
+                _state.value = _state.value.copy(progress = null)
+                say(ctx, "The download failed: ${e.message ?: "no connection"}. Try again.")
             }
         }
     }

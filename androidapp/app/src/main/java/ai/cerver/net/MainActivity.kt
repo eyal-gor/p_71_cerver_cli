@@ -204,11 +204,13 @@ class MainActivity : ComponentActivity() {
                                 else -> { AskCards(s); LocationCard(); SignedIn(s) }
                             }
                             s.error?.let { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 14.sp) }
-                            UpdateFooter()
                         }
                         if (s.signedIn) {
                             if (chatOpen) ChatPanel(Modifier.align(Alignment.BottomCenter).imePadding().padding(start = 16.dp, end = 16.dp, bottom = 88.dp).fillMaxWidth())
-                            Box(Modifier.align(Alignment.BottomEnd).padding(16.dp)) { ChatBubble(chatOpen) { chatOpen = !chatOpen } }
+                            Row(Modifier.align(Alignment.BottomEnd).padding(16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                MoreMenu()
+                                ChatBubble(chatOpen) { chatOpen = !chatOpen }
+                            }
                         }
                     }
                 }
@@ -232,17 +234,29 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    // ☰ next to the chat bubble: everything that isn't part of the main screen.
     @Composable
-    private fun UpdateFooter() {
-        val u by Updater.state.collectAsState()
+    private fun MoreMenu() {
+        var open by remember { mutableStateOf(false) }
         var feedback by remember { mutableStateOf(false) }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Cerver ${Updater.current}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f))
-            TextButton(onClick = { Updater.check(quiet = false) }) { Text("Check for updates", fontSize = 12.sp) }
-            if (Net.state.value.signedIn) TextButton(onClick = { feedback = true }) { Text("Send feedback", fontSize = 12.sp) }
+        var signOut by remember { mutableStateOf(false) }
+        Box {
+            MenuButton { open = true }
+            androidx.compose.material3.DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+                DropdownMenuItem(text = { Text("Refresh") }, onClick = { open = false; Net.refresh(); AskComputer.loadComputers() })
+                DropdownMenuItem(text = { Text("Check for updates") }, onClick = { open = false; Updater.check(quiet = false, ctx = this@MainActivity) })
+                DropdownMenuItem(text = { Text("Send feedback") }, onClick = { open = false; feedback = true })
+                DropdownMenuItem(text = { Text("Remove this phone and sign out", color = MaterialTheme.colorScheme.error) }, onClick = { open = false; signOut = true })
+            }
         }
         if (feedback) FeedbackDialog { feedback = false }
-        u.message?.let { Text(it, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)) }
+        if (signOut) androidx.compose.material3.AlertDialog(
+            onDismissRequest = { signOut = false },
+            title = { Text("Remove this phone?") },
+            text = { Text("It leaves your compute pool and signs out. To come back, sign in again and approve it by email.") },
+            confirmButton = { TextButton(onClick = { signOut = false; Net.signOut() }) { Text("Remove", color = MaterialTheme.colorScheme.error) } },
+            dismissButton = { TextButton(onClick = { signOut = false }) { Text("Cancel") } },
+        )
     }
 
     // Feedback: whatever you type goes to the Cerver team by email, with your
@@ -384,13 +398,6 @@ class MainActivity : ComponentActivity() {
                 confirmThen("Restart agents on ${c.name}?", "Your compute pool restarts its agent runner. Agents can run on it again in about a minute.") { Net.restartRunner(c.ip) }
             },
         )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TextButton(onClick = { Net.refresh(); AskComputer.loadComputers(); Updater.check(quiet = false) }) { Text("Refresh") }
-            TextButton(
-                onClick = { Net.signOut() },
-                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
-            ) { Text("Remove this phone and sign out") }
-        }
     }
 
 }

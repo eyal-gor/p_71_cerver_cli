@@ -153,7 +153,6 @@ fun PoolBar(s: UiState, connect: () -> Unit, disconnect: () -> Unit) {
         Column(Modifier.weight(1f)) {
             Text(if (s.connected) "Connected to your compute pool" else "Not connected to your compute pool",
                 color = ink, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-            if (s.connected && s.ip != null) Text("This phone: ${s.ip}", color = ink.copy(alpha = 0.8f), fontSize = 12.sp, fontFamily = FontFamily.Monospace)
         }
         Spacer(Modifier.width(8.dp))
         if (s.connected) LogoButton("Disconnect", disconnect, enabled = !s.busy)
@@ -197,12 +196,26 @@ fun ComputersTable(
 ) {
     val dim = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
     Label("Computers", Modifier.padding(start = 2.dp))
-    if (s.computers.isEmpty()) {
-        Text("None yet. Install Cerver on a computer and run: sudo cerver net up", fontSize = 15.sp)
-        return
-    }
     Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
         Label("Computer", Modifier.weight(1.15f)); Label("Pool", Modifier.weight(1f)); Label("Agents", Modifier.weight(1f))
+    }
+    // This phone first: it's in the pool to reach your computers; agents don't run on it.
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
+            .border(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f), RoundedCornerShape(8.dp))
+            .background(MaterialTheme.colorScheme.surface).padding(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Column(Modifier.weight(1.15f)) {
+            Text(s.name, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+            Text(if (s.connected && s.ip != null) "this phone · ${s.ip}" else "this phone", fontSize = 12.sp, fontFamily = FontFamily.Monospace, color = dim)
+        }
+        Column(Modifier.weight(1f)) { Status(if (s.connected) "Connected" else "Not connected", if (s.connected) Tone.Ok else Tone.None) }
+        Column(Modifier.weight(1f)) { Text("Reaches your computers", fontSize = 12.sp, color = dim) }
+    }
+    if (s.computers.isEmpty()) {
+        Text("No computers yet. Install Cerver on a computer and run: sudo cerver net up", fontSize = 15.sp)
+        return
     }
     s.computers.forEach { c ->
         val k = cellsFor(s.connected, c, Net.poolOf(c, pool.computers))
@@ -323,5 +336,18 @@ fun ChatPanel(modifier: Modifier = Modifier) {
             }
             a.error?.let { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 12.sp) }
         }
+    }
+}
+
+/** ☰ next to the chat bubble: same frame, same size. */
+@Composable
+fun MenuButton(onClick: () -> Unit) {
+    val shape = RoundedCornerShape(16.dp)
+    Box(
+        Modifier.size(60.dp).shadow(10.dp, shape).clip(shape)
+            .border(BorderStroke(4.dp, Logo.frame), shape).background(Color.White).clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) { repeat(3) { Box(Modifier.size(width = 22.dp, height = 4.dp).background(Color(0xFF111111))) } }
     }
 }
