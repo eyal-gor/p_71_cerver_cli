@@ -561,10 +561,9 @@ class MainActivity : ComponentActivity() {
                     )
                     // Every computer that runs agents can have its runner restarted
                     // from here; when it's on the network but out of the pool, say so.
-                    Net.poolOf(c, pool.computers)?.let { p ->
-                        TextButton(onClick = { restartRunner(c) }, contentPadding = PaddingValues(0.dp)) {
-                            Text(if (c.online && !p.online) "Agents off · Restart runner" else "Restart runner", fontSize = 13.sp)
-                        }
+                    val p = Net.poolOf(c, pool.computers)
+                    TextButton(onClick = { restartRunner(c) }, contentPadding = PaddingValues(0.dp)) {
+                        Text(if (c.online && p?.online == false) "Agents off · Restart runner" else "Restart runner", fontSize = 13.sp)
                     }
                 }
                 Text(c.host.ifEmpty { c.ip }, fontFamily = FontFamily.Monospace, fontSize = 14.sp)
