@@ -194,6 +194,7 @@ data class Quint<A, B, C, D, E>(val a: A, val b: B, val c: C, val d: D, val e: E
 fun ComputersTable(
     s: UiState, pool: AgentState,
     copy: (Computer) -> Unit, restartPool: (Computer) -> Unit, restartAgents: (Computer) -> Unit,
+    connect: () -> Unit, disconnect: () -> Unit,
 ) {
     val dim = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
     Label("Computers", Modifier.padding(start = 2.dp))
@@ -211,7 +212,12 @@ fun ComputersTable(
             Text(s.name, fontSize = 15.sp, fontWeight = FontWeight.Bold)
             Text(if (s.connected && s.ip != null) "this phone · ${s.ip}" else "this phone", fontSize = 12.sp, fontFamily = FontFamily.Monospace, color = dim)
         }
-        Column(Modifier.weight(1f)) { Status(if (s.connected) "Connected" else "Not connected", if (s.connected) Tone.Ok else Tone.None) }
+        // Connect or disconnect this phone from your compute pool, right here.
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Status(if (s.connected) "Connected" else "Not connected", if (s.connected) Tone.Ok else Tone.Off)
+            if (s.connected) LogoButton("Disconnect", disconnect, enabled = !s.busy)
+            else LogoButton("Connect", connect, strong = true, enabled = !s.busy)
+        }
         Column(Modifier.weight(1f)) { Text("Reaches your computers", fontSize = 12.sp, color = dim) }
     }
     if (s.computers.isEmpty()) {

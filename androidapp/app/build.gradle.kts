@@ -11,8 +11,8 @@ android {
         applicationId = "ai.cerver.net"
         minSdk = 26
         targetSdk = 35
-        versionCode = 24
-        versionName = "1.3.12"
+        versionCode = 25
+        versionName = "1.3.13"
         // The network engine (Go) is built for 64-bit ARM phones only.
         ndk { abiFilters += "arm64-v8a" }
     }

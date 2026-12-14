@@ -385,7 +385,6 @@ class MainActivity : ComponentActivity() {
         val pool by AskComputer.state.collectAsState()
         // Keep the Pool and Agents columns current while the screen is open.
         LaunchedEffect(Unit) { while (true) { AskComputer.loadComputers(); kotlinx.coroutines.delay(20_000) } }
-        PoolBar(s, connect = { turnOn() }, disconnect = { Net.disconnect() })
         ComputersTable(
             s, pool,
             copy = { copy(if (s.connected) it.host else it.ip) },
@@ -395,6 +394,7 @@ class MainActivity : ComponentActivity() {
             restartAgents = { c ->
                 confirmThen("Restart agents on ${c.name}?", "Your compute pool restarts its agent runner. Agents can run on it again in about a minute.") { Net.restartRunner(c.ip) }
             },
+            connect = { turnOn() }, disconnect = { Net.disconnect() },
         )
     }
 
