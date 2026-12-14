@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -118,15 +119,15 @@ fun Status(text: String, tone: Tone) {
 
 /** White button, black text, framed in the logo's colors. strong = the one to press (thicker frame). */
 @Composable
-fun LogoButton(text: String, onClick: () -> Unit, strong: Boolean = false, enabled: Boolean = true, icon: Boolean = false) {
+fun LogoButton(text: String, onClick: () -> Unit, strong: Boolean = false, enabled: Boolean = true, icon: Boolean = false, height: Dp? = null) {
     val shape = RoundedCornerShape(6.dp)
     Row(
         Modifier.clip(shape)
             .border(BorderStroke(if (strong) 4.dp else 3.dp, Logo.frame), shape)
             .background(if (enabled) Color.White else Color(0xFFF1F1F1))
             .clickable(enabled = enabled, onClick = onClick)
-            .heightIn(min = 36.dp)
-            .padding(horizontal = 12.dp, vertical = 7.dp),
+            .then(if (height != null) Modifier.height(height) else Modifier.heightIn(min = 36.dp))
+            .padding(horizontal = 14.dp, vertical = if (height != null) 0.dp else 7.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (icon) { Text("↻", color = Color(0xFF111111), fontSize = 15.sp, fontWeight = FontWeight.Bold); Spacer(Modifier.width(6.dp)) }
@@ -307,31 +308,36 @@ fun ChatPanel(modifier: Modifier = Modifier) {
                     }
                 }
             }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box {
-                    Row(
-                        Modifier.clip(RoundedCornerShape(6.dp)).border(1.dp, dim.copy(alpha = 0.3f), RoundedCornerShape(6.dp))
-                            .clickable(enabled = !a.working) { menu = true }.padding(horizontal = 8.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Box(Modifier.size(7.dp).background(if (c?.online == true) Logo.green else Color.Gray))
-                        Spacer(Modifier.width(6.dp))
-                        Text((c?.name ?: "Pick").take(12) + " ▾", fontFamily = FontFamily.Monospace, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                    }
-                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                        usable.forEach { u -> DropdownMenuItem(text = { Text(u.name) }, onClick = { AskComputer.choose(u.id); menu = false }) }
-                    }
+            // Which computer answers: its own line, the full width.
+            Box(Modifier.fillMaxWidth()) {
+                Row(
+                    Modifier.fillMaxWidth().height(44.dp).clip(RoundedCornerShape(6.dp))
+                        .border(1.dp, dim.copy(alpha = 0.3f), RoundedCornerShape(6.dp))
+                        .clickable(enabled = !a.working) { menu = true }.padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("On", fontSize = 13.sp, color = dim)
+                    Spacer(Modifier.width(10.dp))
+                    Box(Modifier.size(8.dp).background(if (c?.online == true) Logo.green else Color.Gray))
+                    Spacer(Modifier.width(8.dp))
+                    Text(c?.name ?: "Pick a computer", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, modifier = Modifier.weight(1f))
+                    Text("▾", fontSize = 14.sp, color = dim)
                 }
-                Spacer(Modifier.width(8.dp))
+                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    usable.forEach { u -> DropdownMenuItem(text = { Text(u.name) }, onClick = { AskComputer.choose(u.id); menu = false }) }
+                }
+            }
+            // The message and Send: the same height, edges lined up with the line above.
+            Row(verticalAlignment = Alignment.Bottom) {
                 OutlinedTextField(
-                    value = text, onValueChange = { text = it }, modifier = Modifier.weight(1f), maxLines = 4,
+                    value = text, onValueChange = { text = it }, modifier = Modifier.weight(1f).heightIn(min = 52.dp), maxLines = 4,
                     shape = RoundedCornerShape(6.dp), textStyle = TextStyle(fontSize = 15.sp),
-                    placeholder = { Text(if (a.turns.isEmpty()) "Ask…" else "Follow up…", fontSize = 15.sp, color = dim) },
+                    placeholder = { Text(if (a.turns.isEmpty()) "Ask ${c?.name ?: "your computer"}…" else "Follow up…", fontSize = 15.sp, color = dim) },
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                     keyboardActions = KeyboardActions(onSend = { if (text.isNotBlank() && !a.sending && c != null) { AskComputer.send(text); text = "" } }),
                 )
                 Spacer(Modifier.width(8.dp))
-                LogoButton(if (a.sending) "…" else "Send", { AskComputer.send(text); text = "" },
+                LogoButton(if (a.sending) "…" else "Send", { AskComputer.send(text); text = "" }, strong = true, height = 52.dp,
                     enabled = text.isNotBlank() && !a.sending && c?.let { it.online && it.agent != null } == true)
             }
             a.error?.let { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 12.sp) }

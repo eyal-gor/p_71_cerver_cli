@@ -207,10 +207,8 @@ class MainActivity : ComponentActivity() {
                         }
                         if (s.signedIn) {
                             if (chatOpen) ChatPanel(Modifier.align(Alignment.BottomCenter).imePadding().padding(start = 16.dp, end = 16.dp, bottom = 88.dp).fillMaxWidth())
-                            Row(Modifier.align(Alignment.BottomEnd).padding(16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                MoreMenu()
-                                ChatBubble(chatOpen) { chatOpen = !chatOpen }
-                            }
+                            Box(Modifier.align(Alignment.BottomStart).padding(16.dp)) { MoreMenu() }
+                            Box(Modifier.align(Alignment.BottomEnd).padding(16.dp)) { ChatBubble(chatOpen) { chatOpen = !chatOpen } }
                         }
                     }
                 }
