@@ -37,6 +37,9 @@ class App : Application() {
 data class Computer(
     val name: String, val host: String, val ip: String,
     val online: Boolean, val connected: Boolean, val via: String,
+    // Its own network name (eyals-mac-mini), which stays when you rename it;
+    // the pool knows it by the same name, so this is what matches the two.
+    val netName: String = "",
 )
 
 data class UiState(
@@ -109,7 +112,10 @@ object Net {
 
     /** This network computer's place in your pool (where agents run), matched by name. */
     fun poolOf(c: Computer, pool: List<PoolComputer>): PoolComputer? =
-        pool.firstOrNull { it.name.equals(c.name, ignoreCase = true) || hostName(it.name) == c.host }
+        pool.firstOrNull {
+            val n = hostName(it.name)
+            (c.netName.isNotEmpty() && n == hostName(c.netName)) || it.name.equals(c.name, ignoreCase = true) || n == c.host
+        }
 
     // ---- phone asks: requests from your computers (see Asks.kt) ----
 
@@ -206,7 +212,7 @@ object Net {
             if (!isComputer(p.optString("os"))) continue
             val name = p.optString("name")
             val label = p.optString("label")
-            list += Computer(label.ifEmpty { name }, hostName(label.ifEmpty { name }), p.getString("ip"), p.optBoolean("online"), false, "")
+            list += Computer(label.ifEmpty { name }, hostName(label.ifEmpty { name }), p.getString("ip"), p.optBoolean("online"), false, "", name)
         }
         val ip = ans.getString("ip")
         // New devices wait until the owner approves them from an email link.
@@ -229,7 +235,7 @@ object Net {
             if (!isComputer(p.optString("os"))) continue
             list += Computer(
                 p.optString("label").ifEmpty { p.optString("name") }, p.optString("host"), p.optString("ip"),
-                p.optBoolean("online"), p.optBoolean("connected"), p.optString("via"),
+                p.optBoolean("online"), p.optBoolean("connected"), p.optString("via"), p.optString("name"),
             )
         }
         _state.update { it.copy(ip = s.optString("ip"), computers = list) }
