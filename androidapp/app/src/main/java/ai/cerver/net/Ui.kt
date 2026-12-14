@@ -234,7 +234,9 @@ fun ComputersTable(
         ) {
             Column(Modifier.weight(1.15f).clickable { copy(c) }) {
                 Text(c.name, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                Text(c.host.ifEmpty { c.ip }, fontSize = 12.sp, fontFamily = FontFamily.Monospace, color = dim)
+                // Its name on your network and its address: either works in any app.
+                if (c.host.isNotEmpty()) Text(c.host, fontSize = 12.sp, fontFamily = FontFamily.Monospace, color = dim)
+                Text(c.ip, fontSize = 12.sp, fontFamily = FontFamily.Monospace, color = dim)
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Status(k.pool, k.poolTone)
