@@ -20,7 +20,11 @@ import org.json.JSONObject
 // computer, the request as its input, the transcript read until it's done.
 // Follow-ups go to the same session, so the agent keeps the conversation.
 
-data class PoolComputer(val id: String, val name: String, val online: Boolean, val agent: String?)
+// state: free / busy / offline (from the pool); running: agents running on it now.
+data class PoolComputer(
+    val id: String, val name: String, val online: Boolean, val agent: String?,
+    val state: String = "", val running: Int = 0,
+)
 
 // ended = the computer said the run is over. The answer text can land a moment
 // after that marker, so a turn is done only with its answer (or 20 s after the end).
@@ -34,6 +38,7 @@ data class AgentState(
     val turns: List<Turn> = emptyList(),
     val sending: Boolean = false,
     val error: String? = null,
+    val poolError: String? = null,       // why your computers couldn't be loaded
 ) {
     val working get() = sending || turns.any { !it.done }
     val picked get() = computers.firstOrNull { it.id == pick }
@@ -55,28 +60,41 @@ object AskComputer {
 
     private fun key() = prefs.getString("api_key", null)
 
-    /** Your computers from the pool, with the agent each one can run. */
+    /** Your computers from the pool, with the agent each one can run. Built from
+     *  the pool's machine list (where agents run, and their state); the computer
+     *  details only add which coding agents each has. */
     fun loadComputers() {
         val key = key() ?: return
         scope.launch {
             runCatching {
                 val pool = Api.call("GET", "/v2/pool", key)
+                val agents = mutableMapOf<String, String?>()
+                val specs = pool.optJSONArray("computers") ?: JSONArray()
+                for (i in 0 until specs.length()) {
+                    val c = specs.getJSONObject(i)
+                    val have = c.optJSONArray("coding_agents")?.let { a -> (0 until a.length()).map { a.optString(it) } } ?: emptyList()
+                    agents[c.optString("ref")] = when { "claude" in have -> "claude"; "codex" in have -> "codex"; else -> null }
+                }
                 val list = mutableListOf<PoolComputer>()
-                val arr = pool.optJSONArray("computers") ?: JSONArray()
-                for (i in 0 until arr.length()) {
-                    val c = arr.getJSONObject(i)
-                    if (c.optString("kind") != "your machine") continue
-                    val agents = c.optJSONArray("coding_agents") ?: JSONArray()
-                    val have = (0 until agents.length()).map { agents.optString(it) }
-                    val agent = when { "claude" in have -> "claude"; "codex" in have -> "codex"; else -> null }
-                    list += PoolComputer(c.optString("ref"), c.optString("name"), c.optBoolean("online"), agent)
+                val machines = pool.optJSONArray("machines") ?: JSONArray()
+                for (i in 0 until machines.length()) {
+                    val m = machines.getJSONObject(i)
+                    if (!m.optBoolean("mine", true)) continue
+                    val id = m.optString("compute_id")
+                    if (id.isEmpty()) continue
+                    // Not described (yet): your own machines run Claude Code by default.
+                    val agent = if (agents.containsKey(id)) agents[id] else "claude"
+                    list += PoolComputer(
+                        id, m.optString("relay_name").ifEmpty { m.optString("name") }, m.optBoolean("online"), agent,
+                        m.optString("state"), m.optInt("running"),
+                    )
                 }
                 list.sortByDescending { it.online }
                 _state.update { s ->
                     val keep = s.pick?.takeIf { p -> list.any { it.id == p } }
-                    s.copy(computers = list, pick = keep ?: list.firstOrNull { it.online && it.agent != null }?.id)
+                    s.copy(computers = list, poolError = null, pick = keep ?: list.firstOrNull { it.online && it.agent != null }?.id)
                 }
-            }.onFailure { e -> _state.update { it.copy(error = e.message) } }
+            }.onFailure { e -> _state.update { it.copy(poolError = "Couldn't load your computers: ${e.message ?: "no connection"}") } }
         }
     }
 

@@ -81,30 +81,27 @@ class MainActivity : ComponentActivity() {
         else Toast.makeText(this, "Android needs your OK to connect", Toast.LENGTH_SHORT).show()
     }
 
-    // Restart runner: the phone's screen lock first, then ask that computer's
-    // network service to restart its agent runner.
-    private var restarting: Computer? = null
-    private val confirmRestart = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
-        val c = restarting ?: return@registerForActivityResult
-        restarting = null
-        if (r.resultCode == RESULT_OK) restartNow(c)
+    // Restarts: the phone's screen lock first, then the request. The answer shows
+    // as a message and the computers reload when it should have taken effect.
+    private var pending: (suspend () -> String)? = null
+    private val confirmLock = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
+        val act = pending ?: return@registerForActivityResult
+        pending = null
+        if (r.resultCode == RESULT_OK) runRestart(act)
     }
 
-    private fun restartRunner(c: Computer) {
+    private fun confirmThen(title: String, body: String, act: suspend () -> String) {
         val km = getSystemService(android.app.KeyguardManager::class.java)
         @Suppress("DEPRECATION")
-        val ask = km?.takeIf { it.isDeviceSecure }?.createConfirmDeviceCredentialIntent(
-            "Restart the agent runner on ${c.name}", "Its Cerver network restarts it. Agents can run on it again in about a minute.",
-        )
-        if (ask == null) restartNow(c) else { restarting = c; confirmRestart.launch(ask) }
+        val ask = km?.takeIf { it.isDeviceSecure }?.createConfirmDeviceCredentialIntent(title, body)
+        if (ask == null) runRestart(act) else { pending = act; confirmLock.launch(ask) }
     }
 
-    private fun restartNow(c: Computer) {
+    private fun runRestart(act: suspend () -> String) {
         lifecycleScope.launch {
-            val say = Net.restartRunner(c.ip)
-            Toast.makeText(this@MainActivity, "${c.name}: $say", Toast.LENGTH_LONG).show()
-            kotlinx.coroutines.delay(45_000)
-            AskComputer.loadComputers()
+            Toast.makeText(this@MainActivity, act(), Toast.LENGTH_LONG).show()
+            kotlinx.coroutines.delay(15_000); Net.refresh(); AskComputer.loadComputers()
+            kotlinx.coroutines.delay(45_000); Net.refresh(); AskComputer.loadComputers()
         }
     }
 
@@ -190,14 +187,16 @@ class MainActivity : ComponentActivity() {
             ) {
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                     val s by Net.state.collectAsState()
-                    // The network scrolls on top; the chat is a bar at the bottom that
-                    // grows upward as the conversation fills, and folds back down.
-                    Column(Modifier.fillMaxSize().safeDrawingPadding()) {
+                    // The page scrolls; the chat is a bubble floating in the corner, and
+                    // its panel floats above the page when open.
+                    var chatOpen by rememberSaveable { mutableStateOf(false) }
+                    Box(Modifier.fillMaxSize().safeDrawingPadding()) {
                         Column(
-                            Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(20.dp),
-                            verticalArrangement = Arrangement.spacedBy(16.dp),
+                            Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+                                .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 96.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp),
                         ) {
-                            Text("Cerver", fontSize = 30.sp, fontWeight = FontWeight.ExtraBold)
+                            LogoHeader(BuildConfig.VERSION_NAME)
                             UpdateBar()
                             when {
                                 !s.signedIn && s.userCode != null -> Waiting(s)
@@ -207,7 +206,10 @@ class MainActivity : ComponentActivity() {
                             s.error?.let { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 14.sp) }
                             UpdateFooter()
                         }
-                        if (s.signedIn) ChatBar()
+                        if (s.signedIn) {
+                            if (chatOpen) ChatPanel(Modifier.align(Alignment.BottomCenter).imePadding().padding(start = 16.dp, end = 16.dp, bottom = 88.dp).fillMaxWidth())
+                            Box(Modifier.align(Alignment.BottomEnd).padding(16.dp)) { ChatBubble(chatOpen) { chatOpen = !chatOpen } }
+                        }
                     }
                 }
             }
@@ -340,133 +342,6 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    // The chat bar: ask one of your computers. Claude Code (or Codex) on it does
-    // the request there and the answer comes back here. One line at rest; the
-    // conversation grows upward from it, up to about half the screen.
-    @Composable
-    private fun ChatBar() {
-        val a by AskComputer.state.collectAsState()
-        var text by rememberSaveable { mutableStateOf("") }
-        var menu by remember { mutableStateOf(false) }
-        val dim = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)
-        val usable = a.computers.filter { it.online && it.agent != null }
-        if (usable.isEmpty() && a.turns.isEmpty()) return
-        val c = a.picked
-        val thread = rememberScrollState()
-        // The drawer: the conversation area's height, dragged by the handle.
-        // It rests folded (0), half open, or fully open.
-        val maxDp = LocalConfiguration.current.screenHeightDp * 0.72f
-        val stops = listOf(0f, maxDp * 0.45f, maxDp)
-        val drawer = remember { androidx.compose.animation.core.Animatable(if (a.turns.isEmpty()) 0f else stops[1]) }
-        val scope = androidx.compose.runtime.rememberCoroutineScope()
-        val density = androidx.compose.ui.platform.LocalDensity.current
-        fun snap(to: Float) = scope.launch { drawer.animateTo(to.coerceIn(0f, maxDp)) }
-        fun settle(velocityDp: Float) {
-            val h = drawer.value
-            val target = when {
-                velocityDp > 800 -> stops.lastOrNull { it < h - 1 } ?: 0f      // flung down: fold a step
-                velocityDp < -800 -> stops.firstOrNull { it > h + 1 } ?: maxDp // flung up: open a step
-                else -> stops.minByOrNull { kotlin.math.abs(it - h) } ?: 0f
-            }
-            snap(target)
-        }
-        val open = drawer.value > 1f
-        // A new question opens the drawer if it was folded.
-        LaunchedEffect(a.turns.size) { if (a.turns.isNotEmpty() && drawer.value < stops[1]) drawer.animateTo(stops[1]) }
-        LaunchedEffect(a.turns.size, a.turns.lastOrNull()?.reply?.length, open) { thread.animateScrollTo(thread.maxValue) }
-        Column(
-            Modifier.fillMaxWidth().imePadding()
-                // Stands out from the page: a lifted sheet with a shadow, a hairline
-                // edge, and (in dark mode) a clearly lighter fill than the background.
-                .shadow(18.dp, RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp), clip = false)
-                .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
-                .background(if (androidx.compose.foundation.isSystemInDarkTheme()) Color(0xFF243035) else Color.White)
-                .border(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f), RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
-                .padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            run {
-                // The handle, always there: drag up to open, down to fold; tap to toggle.
-                Column(
-                    Modifier.fillMaxWidth()
-                        .draggable(
-                            orientation = androidx.compose.foundation.gestures.Orientation.Vertical,
-                            state = androidx.compose.foundation.gestures.rememberDraggableState { px ->
-                                val dDp = with(density) { px.toDp().value }
-                                scope.launch { drawer.snapTo((drawer.value - dDp).coerceIn(0f, maxDp)) }
-                            },
-                            onDragStopped = { v -> settle(with(density) { v.toDp().value }) },
-                        )
-                        .clickable { snap(if (open) 0f else stops[1]) },
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Box(Modifier.padding(top = 2.dp, bottom = 6.dp).size(width = 44.dp, height = 5.dp).clip(RoundedCornerShape(3.dp)).background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f)))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(when {
-                                a.turns.isEmpty() -> if (open) "Ask ${c?.name ?: "your computer"} to do something" else "Ask your computers"
-                                open -> "${a.turns.size} question${if (a.turns.size == 1) "" else "s"} · on ${c?.name ?: "your computer"}"
-                                else -> (a.turns.last().reply.ifEmpty { a.turns.last().ask }).lineSequence().first().take(60)
-                            },
-                            fontSize = 12.sp, color = dim, maxLines = 1, modifier = Modifier.weight(1f))
-                        if (!a.working && a.turns.isNotEmpty()) Text("Clear", fontSize = 12.sp, color = dim, modifier = Modifier.clickable { AskComputer.newChat() }.padding(4.dp))
-                    }
-                }
-                if (open) Column(
-                    Modifier.fillMaxWidth().height(drawer.value.dp).verticalScroll(thread),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    if (a.turns.isEmpty()) {
-                        Text("It runs on that computer, with its files, and the answer comes back here. Try:", fontSize = 13.sp, color = dim)
-                        listOf("How much free disk space is left?", "Are my tests passing in the web project?", "What's using the most memory right now?", "Summarize what changed in my repos today").forEach { ex ->
-                            Text(ex, fontSize = 14.sp,
-                                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(dim.copy(alpha = 0.08f)).clickable { text = ex }.padding(10.dp))
-                        }
-                    }
-                    a.turns.forEach { t ->
-                        Text(t.ask, fontSize = 14.sp, color = dim)
-                        if (t.reply.isNotEmpty()) SelectionContainer { Text(t.reply, fontSize = 15.sp) }
-                        if (!t.done) Row(verticalAlignment = Alignment.CenterVertically) {
-                            CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.5.dp)
-                            Spacer(Modifier.size(8.dp))
-                            Text(if (t.steps > 0) "working · ${t.steps}" else "starting…", fontSize = 12.sp, color = dim)
-                        }
-                    }
-                }
-            }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                OutlinedTextField(
-                    value = text, onValueChange = { text = it },
-                    modifier = Modifier.weight(1f), maxLines = 4,
-                    shape = RoundedCornerShape(14.dp),
-                    textStyle = androidx.compose.ui.text.TextStyle(fontSize = 15.sp),
-                    placeholder = { Text(if (a.turns.isEmpty()) "Ask ${c?.name ?: "your computer"}…" else "Follow up…", fontSize = 15.sp, color = dim) },
-                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Send),
-                    keyboardActions = androidx.compose.foundation.text.KeyboardActions(onSend = {
-                        if (text.isNotBlank() && !a.sending && c != null) { AskComputer.send(text); text = "" }
-                    }),
-                )
-                Spacer(Modifier.size(8.dp))
-                Button(
-                    onClick = { AskComputer.send(text); text = "" },
-                    enabled = text.isNotBlank() && !a.sending && c?.let { it.online && it.agent != null } == true,
-                ) { Text(if (a.sending) "…" else "Ask") }
-            }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box {
-                    Text("on ${c?.name ?: "…"} ▾", fontSize = 12.sp, color = dim,
-                        modifier = Modifier.clickable(enabled = !a.working) { menu = true }.padding(vertical = 2.dp))
-                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                        usable.forEach { u ->
-                            DropdownMenuItem(text = { Text(u.name) }, onClick = { AskComputer.choose(u.id); menu = false })
-                        }
-                    }
-                }
-                Spacer(Modifier.weight(1f))
-            }
-            a.error?.let { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 12.sp) }
-        }
-    }
-
     // Location add-on: the owner asked (from the Mac app) to see where this phone is.
     // Until Android has given permission, this card asks; then it's a quiet line.
     @Composable
@@ -495,90 +370,27 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun SignedIn(s: UiState) {
-        val green = MaterialTheme.colorScheme.primary
-        Box(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
-                .background(if (s.connected) green.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surface)
-                .padding(18.dp),
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text(if (s.connected) "Connected" else "Off", fontSize = 24.sp, fontWeight = FontWeight.Bold)
-                    Text(
-                        if (s.connected) "This phone is ${s.ip ?: "…"} on your network" else "Turn on to reach your computers",
-                        fontSize = 15.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
-                    )
-                }
-                Switch(
-                    checked = s.connected,
-                    enabled = !s.busy,
-                    onCheckedChange = { if (it) turnOn() else Net.disconnect() },
-                    colors = SwitchDefaults.colors(checkedTrackColor = green),
-                )
-            }
-        }
-
-        Text("Your network", fontSize = 19.sp, fontWeight = FontWeight.Bold)
-        // This phone first, like "you" in the Mac app.
-        Row(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surface).padding(14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(Modifier.size(10.dp).clip(CircleShape).background(if (s.connected) green else Color.Gray))
-            Spacer(Modifier.size(12.dp))
-            Column(Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(s.name, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                    Text("  this phone", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f))
-                }
-                Text("Phone · Access Only", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
-            }
-            Text(s.ip ?: "", fontFamily = FontFamily.Monospace, fontSize = 14.sp)
-        }
-        Text("Computers", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
-        if (s.computers.isEmpty()) {
-            Text("None yet. Install Cerver on a computer and run: sudo cerver net up", fontSize = 15.sp)
-        }
         val pool by AskComputer.state.collectAsState()
-        s.computers.forEach { c ->
-            Row(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surface)
-                    .clickable { copy(if (s.connected) c.host else c.ip) }.padding(14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(Modifier.size(10.dp).clip(CircleShape).background(if (c.connected || (!s.connected && c.online)) green else Color.Gray))
-                Spacer(Modifier.size(12.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(c.name, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                    Text(
-                        when {
-                            s.connected && c.connected -> "connected · ${c.via}"
-                            s.connected && c.online -> "connecting…"
-                            !c.online -> "offline"
-                            else -> "online"
-                        },
-                        fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
-                    )
-                    // Every computer that runs agents can have its runner restarted
-                    // from here; when it's on the network but out of the pool, say so.
-                    val p = Net.poolOf(c, pool.computers)
-                    TextButton(onClick = { restartRunner(c) }, contentPadding = PaddingValues(0.dp)) {
-                        Text(if (c.online && p?.online == false) "Agents off · Restart runner" else "Restart runner", fontSize = 13.sp)
-                    }
-                }
-                Text(c.host.ifEmpty { c.ip }, fontFamily = FontFamily.Monospace, fontSize = 14.sp)
-            }
-        }
-        Text(
-            "Tap a computer to copy its name. Open it in the browser as http://${s.computers.firstOrNull()?.host ?: "mac-mini"}:3000, or use it in any app, at home or away.",
-            fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
+        // Keep the Pool and Agents columns current while the screen is open.
+        LaunchedEffect(Unit) { while (true) { AskComputer.loadComputers(); kotlinx.coroutines.delay(20_000) } }
+        PoolBar(s, connect = { turnOn() }, disconnect = { Net.disconnect() })
+        ComputersTable(
+            s, pool,
+            copy = { copy(if (s.connected) it.host else it.ip) },
+            restartPool = { c ->
+                confirmThen("Restart the pool connection on ${c.name}?", "It reconnects to your compute pool within about 10 seconds.") { Net.restartNetwork(c.ip) }
+            },
+            restartAgents = { c ->
+                confirmThen("Restart agents on ${c.name}?", "Your compute pool restarts its agent runner. Agents can run on it again in about a minute.") { Net.restartRunner(c.ip) }
+            },
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TextButton(onClick = { Net.refresh(); Updater.check(quiet = false) }) { Text("Refresh") }
+            TextButton(onClick = { Net.refresh(); AskComputer.loadComputers(); Updater.check(quiet = false) }) { Text("Refresh") }
             TextButton(
                 onClick = { Net.signOut() },
                 colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
             ) { Text("Remove this phone and sign out") }
         }
     }
+
 }

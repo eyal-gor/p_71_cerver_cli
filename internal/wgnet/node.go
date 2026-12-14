@@ -142,6 +142,9 @@ type CheckInAnswer struct {
 	// RestartRunnerAt: the owner asked this device to restart its agent
 	// runner (from another device), at this time. Empty when not asked lately.
 	RestartRunnerAt string `json:"restart_runner_at,omitempty"`
+	// RestartNetworkAt: the owner asked this device to restart its network
+	// service (the service manager starts it again within seconds).
+	RestartNetworkAt string `json:"restart_network_at,omitempty"`
 }
 
 type peerState struct {

@@ -99,6 +99,14 @@ object Net {
             .fold({ it.ifEmpty { "Restarting. It shows as online in a minute." } }, { "Couldn't restart it: ${it.message ?: "no connection"}" })
     }
 
+    /** Restart the network service on one of your computers (only while it still
+     *  checks in: it's on, but this phone can't reach it). */
+    suspend fun restartNetwork(ip: String): String = withContext(Dispatchers.IO) {
+        val key = prefs.getString("api_key", null) ?: return@withContext "Sign in first."
+        runCatching { Api.call("POST", "/v2/net/nodes/$ip/restart-network", key).optString("say") }
+            .fold({ it.ifEmpty { "Restarting. It reconnects within about 10 seconds." } }, { "Couldn't restart it: ${it.message ?: "no connection"}" })
+    }
+
     /** This network computer's place in your pool (where agents run), matched by name. */
     fun poolOf(c: Computer, pool: List<PoolComputer>): PoolComputer? =
         pool.firstOrNull { it.name.equals(c.name, ignoreCase = true) || hostName(it.name) == c.host }

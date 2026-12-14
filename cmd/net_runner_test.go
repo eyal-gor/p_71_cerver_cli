@@ -1,6 +1,10 @@
 package cmd
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
 
 func TestRunnerDown(t *testing.T) {
 	cases := []struct {
@@ -18,5 +22,22 @@ func TestRunnerDown(t *testing.T) {
 		if got := runnerDown(c.local, c.listed, c.online, c.running); got != c.want {
 			t.Errorf("runnerDown(%v,%v,%v,%d) = %v, want %v", c.local, c.listed, c.online, c.running, got, c.want)
 		}
+	}
+}
+
+func TestNetworkRestartAskedOnce(t *testing.T) {
+	home := t.TempDir()
+	os.MkdirAll(filepath.Join(home, ".cerver"), 0o700)
+	if networkRestartAsked(home, "") {
+		t.Fatal("no request: no restart")
+	}
+	if !networkRestartAsked(home, "2026-12-14T09:00:00Z") {
+		t.Fatal("new request: restart")
+	}
+	if networkRestartAsked(home, "2026-12-14T09:00:00Z") {
+		t.Fatal("same request after the restart: no second restart")
+	}
+	if !networkRestartAsked(home, "2026-12-14T09:05:00Z") {
+		t.Fatal("a later request: restart again")
 	}
 }

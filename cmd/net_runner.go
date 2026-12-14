@@ -168,3 +168,20 @@ func (w *runnerWatch) restart() error {
 	}
 	return nil
 }
+
+// networkRestartAsked: a new request to restart this network service. It is
+// remembered before acting, so the restarted service doesn't act on it again.
+func networkRestartAsked(home, at string) bool {
+	if at == "" {
+		return false
+	}
+	seen := filepath.Join(home, ".cerver", "network-restart-seen")
+	if b, _ := os.ReadFile(seen); strings.TrimSpace(string(b)) == at {
+		return false
+	}
+	if os.WriteFile(seen, []byte(at+"\n"), 0o600) != nil {
+		return false // can't remember it: don't risk restarting over and over
+	}
+	chownLike(seen, home)
+	return true
+}

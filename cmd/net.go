@@ -287,6 +287,10 @@ func netUp(args []string) error {
 				pending = node.Answer.Pending
 				tg.setMain(ctx, node.Answer.Main)
 				runner.requested(node.Answer.RestartRunnerAt)
+				if networkRestartAsked(home, node.Answer.RestartNetworkAt) {
+					fmt.Println("Restarting the network service, as asked from your Cerver app.")
+					return nil // the service manager starts it again within seconds
+				}
 				applyInbound(filter, node.Answer)
 				updateNames(*name, node)
 				// The gateway can change how often to check in (5 s since add-ons).
