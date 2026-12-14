@@ -44,6 +44,9 @@ type tgState struct {
 	Offset   int64             `json:"offset"`
 	Sessions map[string]string `json:"sessions"` // chat id → Cerver session
 	On       string            `json:"on"`       // computer chosen with /on ("" = this one)
+	// chat id → the computer its conversation runs on (a resumed run doesn't
+	// report it, so it is remembered from the first answer).
+	Computers map[string]string `json:"computers,omitempty"`
 }
 
 type tgBot struct {
@@ -82,6 +85,9 @@ func (b *tgBot) loadState() tgState {
 	}
 	if s.Sessions == nil {
 		s.Sessions = map[string]string{}
+	}
+	if s.Computers == nil {
+		s.Computers = map[string]string{}
 	}
 	return s
 }
@@ -316,20 +322,31 @@ func (b *tgBot) handle(ctx context.Context, cfg *tgConfig, m *tgMessage) {
 			}
 		}
 	}()
-	reply, session := b.ask(ctx, text, st.On, st.Sessions[key])
+	reply, session, computer := b.ask(ctx, text, st.On, st.Sessions[key])
 	close(stop)
 	if session != "" {
 		st = b.loadState()
+		if computer != "" || session != st.Sessions[key] {
+			st.Computers[key] = computer
+		}
 		st.Sessions[key] = session
 		b.saveState(st)
+		// Every answer says which computer it came from.
+		if c := st.Computers[key]; c != "" {
+			reply = strings.TrimRight(reply, "\n ") + "\n\n🖥 " + c
+		}
 	}
 	b.send(ctx, cfg.Token, chat, reply)
 }
 
 // ask runs one turn with `cerver run`, as the person (not as admin). The
 // computer and tool come from your priorities unless /on chose a computer.
-func (b *tgBot) ask(ctx context.Context, text, on, session string) (string, string) {
-	try := func(args []string) (string, string, error) {
+func (b *tgBot) ask(ctx context.Context, text, on, session string) (string, string, string) {
+	return b.askOn(ctx, text, on, session)
+}
+
+func (b *tgBot) askOn(ctx context.Context, text, on, session string) (string, string, string) {
+	try := func(args []string) (string, string, string, error) {
 		exe, _ := os.Executable()
 		c, cancel := context.WithTimeout(ctx, 11*time.Minute)
 		defer cancel()
@@ -343,19 +360,20 @@ func (b *tgBot) ask(ctx context.Context, text, on, session string) (string, stri
 		var r struct {
 			Reply     string `json:"reply"`
 			SessionID string `json:"session_id"`
+			Computer  string `json:"computer"`
 		}
 		if json.Unmarshal([]byte(lines[len(lines)-1]), &r) == nil && (r.Reply != "" || r.SessionID != "") {
-			return r.Reply, r.SessionID, nil
+			return r.Reply, r.SessionID, r.Computer, nil
 		}
 		msg := strings.TrimSpace(errb.String() + " " + out.String())
 		if len(msg) > 400 {
 			msg = msg[len(msg)-400:]
 		}
-		return "", "", fmt.Errorf("%s", msg)
+		return "", "", "", fmt.Errorf("%s", msg)
 	}
 	if session != "" {
-		if reply, sid, err := try([]string{"--resume", session, text}); err == nil {
-			return reply, sid
+		if reply, sid, comp, err := try([]string{"--resume", session, text}); err == nil {
+			return reply, sid, comp
 		}
 		// The conversation's computer is gone: start fresh below.
 	}
@@ -365,11 +383,11 @@ func (b *tgBot) ask(ctx context.Context, text, on, session string) (string, stri
 	if on != "" {
 		args = []string{"--on", on, text}
 	}
-	reply, sid, err := try(args)
+	reply, sid, comp, err := try(args)
 	if err == nil {
-		return reply, sid
+		return reply, sid, comp
 	}
-	return "Couldn't run it: " + err.Error(), ""
+	return "Couldn't run it: " + err.Error(), "", ""
 }
 
 func (b *tgBot) download(ctx context.Context, token, fileID, ext string) (string, error) {
