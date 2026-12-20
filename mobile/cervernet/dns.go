@@ -169,6 +169,9 @@ func (t *dnsTUN) resolve(query []byte) []byte {
 	}
 	addr, found, ours := t.names.lookup(q.Name.String())
 	if !ours {
+		if focusBlocks(q.Name.String(), time.Now()) {
+			return blockedAnswer(h, q)
+		}
 		return forward(query)
 	}
 	b := dnsmessage.NewBuilder(nil, dnsmessage.Header{ID: h.ID, Response: true, Authoritative: true, RecursionDesired: h.RecursionDesired, RecursionAvailable: true})
@@ -207,4 +210,26 @@ func forward(query []byte) []byte {
 		c.Close()
 	}
 	return nil
+}
+
+// blockedAnswer: a site Focus blocks right now goes nowhere (0.0.0.0 / ::),
+// the same answer a Mac gets from its /etc/hosts block.
+func blockedAnswer(h dnsmessage.Header, q dnsmessage.Question) []byte {
+	b := dnsmessage.NewBuilder(nil, dnsmessage.Header{ID: h.ID, Response: true, Authoritative: true, RecursionDesired: h.RecursionDesired, RecursionAvailable: true})
+	b.EnableCompression()
+	b.StartQuestions()
+	b.Question(q)
+	b.StartAnswers()
+	rh := dnsmessage.ResourceHeader{Name: q.Name, Class: dnsmessage.ClassINET, TTL: 30}
+	switch q.Type {
+	case dnsmessage.TypeA:
+		b.AResource(rh, dnsmessage.AResource{})
+	case dnsmessage.TypeAAAA:
+		b.AAAAResource(rh, dnsmessage.AAAAResource{})
+	}
+	out, err := b.Finish()
+	if err != nil {
+		return nil
+	}
+	return out
 }

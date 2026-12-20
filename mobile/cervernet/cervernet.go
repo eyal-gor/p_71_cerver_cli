@@ -98,10 +98,14 @@ func Start(fd int32, privB64, gatewayURL, token, name string) error {
 			err := gw.Do(ctx, "POST", "/v2/net/nodes", r, &ans)
 			if err == nil {
 				var want struct {
-					Level string `json:"level"`
+					Level string          `json:"level"`
+					Focus json.RawMessage `json:"focus"`
 				}
-				if json.Unmarshal(ans.Addons, &want) == nil && want.Level != "" {
-					setLevel(want.Level) // Safety, as chosen for this phone in the Mac app
+				if json.Unmarshal(ans.Addons, &want) == nil {
+					if want.Level != "" {
+						setLevel(want.Level) // Safety, as chosen for this phone in the Mac app
+					}
+					setFocus(want.Focus) // Focus, the same way
 				}
 			}
 			return &ans, err
@@ -174,7 +178,8 @@ func applied() json.RawMessage {
 			dns = append(dns, strings.TrimSuffix(u, ":53"))
 		}
 	}
-	b, _ := json.Marshal(map[string]any{"level": l, "dns": dns, "at": time.Now().Unix()})
+	now := time.Now()
+	b, _ := json.Marshal(map[string]any{"level": l, "dns": dns, "focus": focusApplied(now), "at": now.Unix()})
 	return b
 }
 

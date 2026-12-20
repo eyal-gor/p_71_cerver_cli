@@ -277,7 +277,7 @@ func listRemoteAddons(asJSON bool) error {
 		if n.Addons != nil {
 			lvl = n.Addons.Level
 			var ps, ss []string
-			for _, r := range n.Addons.Focus.rules() {
+			for _, r := range n.Addons.Focus.List() {
 				name := r.Name
 				if name != "" {
 					name += ":"
@@ -357,7 +357,7 @@ func setRemoteAddons(computer, what, value string, sites []string) error {
 		if n.Addons != nil {
 			cur = n.Addons.Focus
 		}
-		rules := cur.rules()
+		rules := cur.List()
 		// Which rule: the one named by a leading "rule=<name>" site, else the first.
 		idx := 0
 		if len(sites) > 0 && strings.HasPrefix(sites[0], "rule=") {
@@ -466,7 +466,7 @@ func importBlock(computer string) error {
 	}
 	// Keep the computer's other rules (e.g. one made in the app).
 	if target.Addons != nil {
-		for _, r := range target.Addons.Focus.rules() {
+		for _, r := range target.Addons.Focus.List() {
 			dup := false
 			for _, n := range names {
 				dup = dup || strings.EqualFold(r.Name, n)

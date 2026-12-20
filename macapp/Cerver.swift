@@ -5186,7 +5186,8 @@ struct FocusRule: Codable, Equatable, Identifiable {
 		if (n.os ?? "darwin") != "darwin" && !android { return ("Macs only for now", .secondary) }
 		if !n.online { return (android ? "Phone app off · applies when it's on" : "Offline · applies when it's back", .secondary) }
 		guard let a = n.addons_applied else { return (android ? "Update the phone app (1.1.3)" : "Needs a Cerver update (automatic, within the hour)", .orange) }
-		if android { // Safety only on phones
+		if android && a.focus == nil { // phone app before 1.3.15: Safety only
+			if rules(n).contains(where: { $0.policy != "off" && !$0.sites.isEmpty }) { return ("Update the phone app (1.3.15) for Focus", .orange) }
 			return (a.level == level(n) ? "In effect" : "Applying…", a.level == level(n) ? .green : .orange)
 		}
 		if let w = n.addons {
@@ -5680,7 +5681,7 @@ struct FocusPage: View {
 	let policies: [(String, String)] = [("off", "Off"), ("work_hours", "Work hours"), ("until", "For an hour"), ("always", "Always"), ("schedule", "Schedule")]
 
 	var body: some View {
-		PageLayout(title: "Focus", subtitle: "Block distracting sites. Each computer has its own sites and its own schedule.") {
+		PageLayout(title: "Focus", subtitle: "Block distracting sites. Each computer and phone has its own sites and its own schedule.") {
 			if a.nodes.isEmpty { Text(a.problem ?? "Loading your computers…").foregroundStyle(.secondary) }
 			ForEach(a.nodes) { n in card(n) }
 			if let p = a.problem, !a.nodes.isEmpty { Text(p).font(.callout).foregroundStyle(.red) }
@@ -5691,7 +5692,7 @@ struct FocusPage: View {
 	}
 
 	func card(_ n: NetNodeAddons) -> some View {
-		let mac = (n.os ?? "darwin") == "darwin"
+		let mac = (n.os ?? "darwin") == "darwin" || n.os == "android" // phones too, from Android 1.3.15
 		let rules = a.rules(n)
 		let on = Dictionary((n.addons_applied?.focus?.rules ?? []).map { ($0.name ?? "", $0.on) }, uniquingKeysWith: { x, _ in x })
 		return Card {

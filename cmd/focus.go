@@ -5,9 +5,10 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"sort"
 	"strings"
 	"time"
+
+	"github.com/eyal-gor/p_71_cerver_cli/internal/focus"
 )
 
 // Add-ons → Focus: block distracting sites (Facebook, Instagram, YouTube, …)
@@ -30,91 +31,21 @@ const (
 	focusEnd   = "# <<< cerver focus <<<"
 )
 
-// Site groups people pick by name; anything else is taken as a domain.
-var focusGroups = map[string][]string{
-	"facebook":  {"facebook.com", "www.facebook.com", "m.facebook.com", "web.facebook.com", "fb.com"},
-	"instagram": {"instagram.com", "www.instagram.com"},
-	"youtube":   {"youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be"},
-	"x":         {"x.com", "www.x.com", "twitter.com", "www.twitter.com", "mobile.twitter.com"},
-	"tiktok":    {"tiktok.com", "www.tiktok.com"},
-	"reddit":    {"reddit.com", "www.reddit.com", "old.reddit.com"},
-	"netflix":   {"netflix.com", "www.netflix.com"},
-	"linkedin":  {"linkedin.com", "www.linkedin.com"},
-}
+// The Focus logic itself lives in internal/focus (the phone app uses it too).
+type (
+	focusHours    = focus.Hours
+	schedEntry    = focus.SchedEntry
+	focusSettings = focus.Settings
+)
 
-type focusHours struct {
-	From int   `json:"from"`
-	To   int   `json:"to"`
-	Days []int `json:"days"` // 0 = Sunday … 6 = Saturday
-}
+var focusGroups = focus.Groups
 
-// One time of day in a schedule: from At (HH:MM) on, block or not.
-type schedEntry struct {
-	At    string `json:"at"`
-	Block bool   `json:"block"`
+func scheduleOn(e []schedEntry, days []int, now time.Time) bool {
+	return focus.ScheduleOn(e, days, now)
 }
-
-// focusSettings is one rule (sites + when). A computer can have several
-// (Rules); the old single-rule form (no Rules) still works.
-//
-//	policy "schedule": Schedule says, every day (or on Days), from which
-//	time on the sites are blocked or open, e.g. 08:00 block, 08:55 open, …
-//	Before the first entry of the day, the day before's last entry holds.
-type focusSettings struct {
-	Name     string          `json:"name,omitempty"`
-	Sites    []string        `json:"sites"`
-	Policy   string          `json:"policy"`
-	Until    int64           `json:"until,omitempty"`
-	Hours    *focusHours     `json:"hours,omitempty"`
-	Schedule []schedEntry    `json:"schedule,omitempty"`
-	Days     []int           `json:"days,omitempty"` // schedule days, 0 = Sunday; none = every day
-	Rules    []focusSettings `json:"rules,omitempty"`
-}
-
-// rules: the computer's Focus rules, each with defaults filled in.
-func (f focusSettings) rules() []focusSettings {
-	list := f.Rules
-	if len(list) == 0 {
-		list = []focusSettings{f}
-	}
-	out := make([]focusSettings, 0, len(list))
-	for _, r := range list {
-		if r.Policy == "" {
-			r.Policy = "off"
-		}
-		if r.Hours == nil {
-			r.Hours = &focusHours{From: 9, To: 18, Days: []int{1, 2, 3, 4, 5}}
-		}
-		out = append(out, r)
-	}
-	return out
-}
-
-// scheduleOn: what the schedule says at now.
-func scheduleOn(entries []schedEntry, days []int, now time.Time) bool {
-	if len(days) > 0 {
-		ok := false
-		for _, d := range days {
-			ok = ok || d == int(now.Weekday())
-		}
-		if !ok {
-			return false
-		}
-	}
-	list := append([]schedEntry(nil), entries...)
-	sort.Slice(list, func(i, j int) bool { return list[i].At < list[j].At })
-	if len(list) == 0 {
-		return false
-	}
-	hm := now.Format("15:04")
-	on := list[len(list)-1].Block // before today's first entry: yesterday's last
-	for _, e := range list {
-		if e.At <= hm {
-			on = e.Block
-		}
-	}
-	return on
-}
+func focusOn(f focusSettings, now time.Time) bool { return focus.On(f, now) }
+func validDomain(d string) bool                   { return focus.ValidDomain(d) }
+func focusDomains(sites []string) []string        { return focus.Domains(sites) }
 
 type FocusStatus struct {
 	Blocking bool         `json:"blocking"` // in /etc/hosts right now
@@ -150,72 +81,6 @@ func loadFocus() focusSettings {
 		f.Hours = &focusHours{From: 9, To: 18, Days: []int{1, 2, 3, 4, 5}}
 	}
 	return f
-}
-
-// focusOn: does the schedule block right now?
-func focusOn(f focusSettings, now time.Time) bool {
-	if len(f.Sites) == 0 {
-		return false
-	}
-	switch f.Policy {
-	case "always":
-		return true
-	case "until":
-		return now.Unix() < f.Until
-	case "schedule":
-		return scheduleOn(f.Schedule, f.Days, now)
-	case "work_hours":
-		h := f.Hours
-		day := false
-		for _, d := range h.Days {
-			if d == int(now.Weekday()) {
-				day = true
-			}
-		}
-		return day && now.Hour() >= h.From && now.Hour() < h.To
-	}
-	return false
-}
-
-// validDomain keeps only plain host names: the block can only ever send a
-// name to nowhere, never somewhere else.
-func validDomain(d string) bool {
-	if len(d) < 3 || len(d) > 253 || !strings.Contains(d, ".") || strings.HasPrefix(d, ".") || strings.HasSuffix(d, ".") {
-		return false
-	}
-	for _, r := range d {
-		if !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-' || r == '.') {
-			return false
-		}
-	}
-	return true
-}
-
-func focusDomains(sites []string) []string {
-	set := map[string]bool{}
-	for _, s := range sites {
-		s = strings.ToLower(strings.TrimSpace(s))
-		if g, ok := focusGroups[s]; ok {
-			for _, d := range g {
-				set[d] = true
-			}
-			continue
-		}
-		s = strings.TrimPrefix(strings.TrimPrefix(s, "https://"), "http://")
-		s = strings.SplitN(s, "/", 2)[0]
-		if validDomain(s) {
-			set[s] = true
-			if !strings.HasPrefix(s, "www.") {
-				set["www."+s] = true
-			}
-		}
-	}
-	out := make([]string, 0, len(set))
-	for d := range set {
-		out = append(out, d)
-	}
-	sort.Strings(out)
-	return out
 }
 
 func focusBlock(domains []string) string {
@@ -261,7 +126,7 @@ func applyFocus() {
 	}
 	f := loadFocus()
 	var sites []string
-	for _, r := range f.rules() {
+	for _, r := range f.List() {
 		if focusOn(r, time.Now()) {
 			sites = append(sites, r.Sites...)
 		}
@@ -292,7 +157,7 @@ func focusStatus() FocusStatus {
 	}
 	want := false
 	rules := []RuleStatus{}
-	for _, r := range f.rules() {
+	for _, r := range f.List() {
 		on := focusOn(r, time.Now())
 		want = want || on
 		rs := r.Sites
