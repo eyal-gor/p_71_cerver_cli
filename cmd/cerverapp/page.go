@@ -83,8 +83,9 @@ const dur=s=>{s=Math.round(s||0);if(s<60)return s+" s";const m=Math.floor(s/60);
 const ago=t=>{const s=Date.now()/1000-t;if(s<60)return"just now";if(s<3600)return Math.floor(s/60)+" min ago";if(s<86400)return Math.floor(s/3600)+" h ago";return new Date(t*1000).toLocaleDateString()};
 async function j(p){const r=await fetch(p);if(!r.ok)throw r.status;return r.json()}
 function job(x,running){const st=running?'<span class="run">working · '+dur(Date.now()/1000-x.at)+'</span>':x.status==="done"?'<span class="ok">done · '+dur(x.seconds)+'</span>':'<span class="bad">failed'+(x.seconds?' · '+dur(x.seconds):'')+'</span>';
- const meta=[x.cli,x.from&&("from "+x.from),x.project,ago(x.at)].filter(Boolean).map(esc).join(" · ");
- return '<div class="job"><div class="t">'+esc(x.task||"(no task text)")+'</div><div>'+st+'</div><div class="m">'+meta+(x.error?' · <span class="bad">'+esc(x.error)+'</span>':'')+'</div></div>'}
+ const sh=x.cli==="shell",ti=x.title||(sh?((x.task||"").includes("_PROMPT_B64")?"AI step":"Ran a command"):x.task)||"No text";
+ const meta=[sh?(x.kind||"command"):x.cli,x.from&&("from "+x.from),x.project,ago(x.at)].filter(Boolean).map(esc).join(" · ");
+ return '<div class="job"><div class="t" title="'+esc(x.task)+'">'+esc(ti)+'</div><div>'+st+'</div><div class="m">'+meta+(x.error?' · <span class="bad">'+esc(x.error)+'</span>':'')+'</div></div>'}
 async function tick(){
  try{const a=await j("/app/state");$("relay").className="card "+a.state;$("line").textContent=a.line;$("ver").textContent="app "+a.version;$("rv").textContent=a.relay?"relay v"+a.relay:""}catch(e){$("line").textContent="Cerver isn't answering"}
  try{const d=await j("/relay/api/cerver/jobs?n=30");$("tj").textContent=d.today.jobs;$("td").textContent=d.today.done;$("tf").textContent=d.today.failed;$("ts").textContent=dur(d.today.seconds);

@@ -6049,6 +6049,16 @@ struct RelayJob: Decodable, Identifiable {
 	let status: String
 	let seconds: Double?
 	let error: String?
+	var title: String? = nil // what it was for, in plain words (relays from Dec 2026)
+	var kind: String? = nil // "AI step" or "command"; empty for an agent's own turn
+	var isCommand: Bool { cli == "shell" }
+	/// Never a raw command: an older relay sends no title, so say only what kind of job it was.
+	var plainTitle: String {
+		if let t = title, !t.isEmpty { return t }
+		if isCommand { return (task ?? "").contains("_PROMPT_B64") ? "AI step" : "Ran a command" }
+		return (task ?? "").isEmpty ? "No text" : task!
+	}
+	var plainKind: String? { isCommand ? ((kind ?? "").isEmpty ? "command" : kind) : cli.flatMap { $0.isEmpty ? nil : ["claude": "Claude", "codex": "Codex", "grok": "Grok"][$0] ?? $0 } }
 }
 struct RelayJobs: Decodable {
 	struct Today: Decodable { let jobs: Int; let done: Int; let failed: Int; let seconds: Int }
@@ -6122,6 +6132,7 @@ struct AgentsPage: View {
 	@StateObject private var w = RelayWatch()
 	@State private var showLog = false
 	@State private var awake = AgentsPage.readAwake()
+	@State private var openJob: String? = nil
 
 	static let awakeFile = NSHomeDirectory() + "/.cerver/awake.json"
 	/// ~/.cerver/awake.json, or the relay's default: desktops on, laptops off.
@@ -6227,19 +6238,26 @@ struct AgentsPage: View {
 		.background(RoundedRectangle(cornerRadius: 12).fill(Color(nsColor: .controlBackgroundColor)))
 	}
 
+	/// One plain line per job. Click it to see what actually ran.
 	func jobRow(_ j: RelayJob) -> some View {
 		HStack(alignment: .firstTextBaseline, spacing: 10) {
 			Image(systemName: j.status == "running" ? "circle.dotted" : (j.status == "done" ? "checkmark.circle.fill" : "xmark.circle.fill"))
 				.foregroundStyle(j.status == "running" ? .blue : (j.status == "done" ? .green : .red))
 			VStack(alignment: .leading, spacing: 2) {
-				Text((j.task ?? "").isEmpty ? "(no text)" : j.task!).lineLimit(2)
-				Text([ago(j.at), j.cli.flatMap { $0.isEmpty ? nil : $0 }, j.from.flatMap { $0.isEmpty ? nil : "from " + $0 }, j.project.flatMap { $0.isEmpty ? nil : $0 }, j.error].compactMap { $0 }.joined(separator: " · "))
+				Text(j.plainTitle).lineLimit(1)
+				Text([ago(j.at), j.plainKind, j.from.flatMap { $0.isEmpty ? nil : "from " + $0 }, j.project.flatMap { $0.isEmpty ? nil : $0 }, j.error].compactMap { $0 }.joined(separator: " · "))
 					.font(.system(size: 11.5)).foregroundStyle(.secondary).lineLimit(1)
+				if openJob == j.id, let t = j.task, !t.isEmpty {
+					Text(t).font(.system(size: 11, design: .monospaced)).foregroundStyle(.secondary).textSelection(.enabled).padding(.top, 4)
+				}
 			}
 			Spacer()
 			Text(j.status == "running" ? dur(Date().timeIntervalSince1970 - j.at) : (j.seconds.map(dur) ?? "")).font(.system(size: 12)).foregroundStyle(.secondary)
 		}
 		.padding(.horizontal, 16).padding(.vertical, 10)
+		.contentShape(Rectangle())
+		.onTapGesture { openJob = openJob == j.id ? nil : j.id }
+		.help(openJob == j.id ? "Click to hide what ran" : "Click to see what ran")
 	}
 }
 
