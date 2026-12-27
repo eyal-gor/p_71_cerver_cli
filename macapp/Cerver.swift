@@ -196,6 +196,7 @@ final class Model: ObservableObject {
 				self.refreshPool()
 				self.checkUpdates()
 				self.refreshJobs()
+				PoolActivity.shared.tick(self.computers, relayRunning: self.relay == .running)
 			}
 		}
 	}
@@ -3265,11 +3266,11 @@ struct CerverApp: App {
 		}
 
 		MenuBarExtra {
-			MenuView(m: m)
+			ActivityPanel(m: m)
 		} label: {
-			Image(nsImage: logoImage(size: 16, gray: !m.isOn, gap: 1))
+			MenuBarIcon(m: m)
 		}
-		.menuBarExtraStyle(.menu)
+		.menuBarExtraStyle(.window)
 	}
 }
 

@@ -21,7 +21,7 @@ rm -rf build/AppIcon.iconset
 cp logos/*.png "$APP/Contents/Resources/"
 
 for arch in arm64 x86_64; do
-	swiftc -parse-as-library -O -target "$arch-apple-macos13.0" Cerver.swift -o "build/app-$arch"
+	swiftc -parse-as-library -O -target "$arch-apple-macos13.0" Cerver.swift Activity.swift -o "build/app-$arch"
 done
 lipo -create build/app-arm64 build/app-x86_64 -output "$APP/Contents/MacOS/Cerver"
 
