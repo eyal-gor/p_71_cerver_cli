@@ -100,7 +100,9 @@ home while it works, and the notes are removed at the end (a computer this run
 started is turned off). The notes travel sealed: only that computer can open
 them, and it gets no pass to your other memory. While the job runs they are on
 a rented computer, so carry only what you accept there. It may add and correct
-notes, never remove them. Claude only, for now.
+notes, never remove them. Files that look like keys, and notes with something
+in them that looks like a key or a password, stay home; no check finds every
+secret, so don't write them in notes. Claude only, for now.
 
 ## Billing modes
 

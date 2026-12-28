@@ -141,6 +141,9 @@ func carryMemory(ctx context.Context, gw *gateway.Client, sessionID string, s *m
 		return nil, err
 	}
 	say("→ memory: %s, %d files on %s (%.0f s)", memsync.Say(s.Share), j.carried.Files, j.name, time.Since(start).Seconds())
+	if len(j.carried.Held) > 0 {
+		say("  stayed home, a key or password seems to be in them: %s", strings.Join(j.carried.Held, ", "))
+	}
 	j.keepFetching()
 	return j, nil
 }

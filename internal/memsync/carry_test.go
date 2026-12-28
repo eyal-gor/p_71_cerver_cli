@@ -95,3 +95,31 @@ func TestSealedNotesCannotBeChanged(t *testing.T) {
 		t.Fatal("a changed parcel was opened")
 	}
 }
+
+func TestNotesWithSecretsStayHome(t *testing.T) {
+	x := strings.Repeat("a1B2", 8)
+	for _, bad := range []string{"-----BEGIN RSA PRIVATE " + "KEY-----", "use sk-" + x, "ghp_" + x, "postgres://me:" + "hunter22@db/x", "Password: hunter2", "the API key is `" + x + "`", "token = " + x} {
+		if !hasSecret([]byte(bad)) {
+			t.Errorf("not seen: %q", bad)
+		}
+	}
+	for _, ok := range []string{"The token lives in the keychain.", "Password: ask the owner", "Uses an API key from the vault", "task-management-for-small-teams-2026"} {
+		if hasSecret([]byte(ok)) {
+			t.Errorf("held for nothing: %q", ok)
+		}
+	}
+	p := setup(t, "notes:Code/shop")
+	p.put(p.b, "MEMORY.md", "- one", 0)
+	p.put(p.b, "login.md", "ghp_"+x, 0)
+	sh, dir, _ := rented(t)
+	c, err := Carry(p.b, sh)
+	if err != nil || len(c.Held) != 1 || c.Held[0] != "login.md" {
+		t.Fatal(c, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "login.md")); err == nil {
+		t.Error("a note with a key was sent")
+	}
+	if _, err := c.Fetch(); err != nil || !strings.HasPrefix(p.get(p.b, "login.md"), "ghp_") {
+		t.Error("the note at home changed", err)
+	}
+}

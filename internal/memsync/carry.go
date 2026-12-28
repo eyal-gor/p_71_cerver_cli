@@ -21,6 +21,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -33,9 +35,24 @@ const (
 	chunk      = 90_000 // one shell argument holds 128 KB at most
 )
 
+// Text that looks like a key or a password. A note with one in it stays home.
+var secrets = []*regexp.Regexp{
+	regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY`),
+	regexp.MustCompile(`\b(sk|pk|rk|ck|pp|whsec|polar|glpat|npm|hf|gsk|xai)[-_][A-Za-z0-9_-]{20,}`),
+	regexp.MustCompile(`\b(gh[pousr]_|github_pat_|xox[abprs]-|AKIA|ASIA|AIza|GOCSPX-|EAA)[A-Za-z0-9_-]{14,}`),
+	regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.`),
+	regexp.MustCompile(`://[^/\s:@]+:[^/\s:@]{6,}@`),
+	regexp.MustCompile(`(?i)(password|passwd|passphrase|secret|token|api[ _-]?key)["'` + "`" + `*]*\s*(is|[:=])\s*["'` + "`" + `]?[^\s"'` + "`" + `]*[0-9][^\s"'` + "`" + `]*`),
+}
+
+func hasSecret(b []byte) bool {
+	return slices.ContainsFunc(secrets, func(r *regexp.Regexp) bool { return r.Match(b) })
+}
+
 // Carried is what a rented computer was given.
 type Carried struct {
 	Files int
+	Held  []string // notes that stayed home: a key or a password seems to be in them
 	s     *Store
 	base  *Base
 	sh    Shell
@@ -53,12 +70,12 @@ func Carry(s *Store, sh Shell) (*Carried, error) {
 	if s.Share == Skills {
 		return nil, errors.New("only the notes of a project can go to a rented computer")
 	}
-	files, base, err := pack(s)
+	files, base, held, err := pack(s)
 	if err != nil {
 		return nil, err
 	}
 	if len(base.Files) == 0 {
-		return nil, fmt.Errorf("%s: no notes on this computer", Say(s.Share))
+		return nil, fmt.Errorf("%s: no notes to carry on this computer", Say(s.Share))
 	}
 	out, err := sh(boxHead + `rm -rf "$w"; mkdir -p "$w"
 openssl genpkey -quiet -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out "$w/own" 2>/dev/null || openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out "$w/own" 2>/dev/null
@@ -70,7 +87,7 @@ openssl pkey -in "$w/own" -pubout`)
 	if err != nil {
 		return nil, err
 	}
-	c := &Carried{Files: len(base.Files), s: s, base: base, sh: sh, key: make([]byte, 64)}
+	c := &Carried{Files: len(base.Files), Held: held, s: s, base: base, sh: sh, key: make([]byte, 64)}
 	if _, err := rand.Read(c.key); err != nil {
 		return nil, err
 	}
@@ -169,29 +186,34 @@ func (c *Carried) Wipe() error {
 	return err
 }
 
-func pack(s *Store) ([]byte, *Base, error) {
+func pack(s *Store) ([]byte, *Base, []string, error) {
 	m, err := s.Manifest()
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	base := &Base{Files: map[string]string{}}
 	var buf bytes.Buffer
 	z := gzip.NewWriter(&buf)
 	t := tar.NewWriter(z)
 	total := 0
+	var held []string
 	for _, p := range sorted(m.Files) {
 		b, err := s.Read(p)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
+		}
+		if hasSecret(b) {
+			held = append(held, p)
+			continue
 		}
 		if total += len(b); total > maxCarried {
-			return nil, nil, errors.New("these notes are too big to carry (over 50 MB)")
+			return nil, nil, nil, errors.New("these notes are too big to carry (over 50 MB)")
 		}
 		if err := t.WriteHeader(&tar.Header{Name: p, Typeflag: tar.TypeReg, Mode: 0o600, Size: int64(len(b)), ModTime: time.Unix(m.Files[p].Time, 0)}); err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		if _, err := t.Write(b); err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		base.Files[p] = Sum(b)
 		if p == Index {
@@ -199,9 +221,9 @@ func pack(s *Store) ([]byte, *Base, error) {
 		}
 	}
 	if err := errors.Join(t.Close(), z.Close()); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	return buf.Bytes(), base, nil
+	return buf.Bytes(), base, held, nil
 }
 
 // box is what came back, kept in memory: nothing from a rented computer is
