@@ -83,6 +83,12 @@ commands:
                cerver vm start                  # start it, build the agent image
                cerver vm login                  # your Claude login for agents in the VM
                cerver vm run "…"                # try it in this folder
+  memory     The same notes and skills on all your computers, so any of them can do
+               the same work. They live on your main computer, never in the cloud.
+               cerver memory install            # on each computer, once
+               cerver memory share ~/Code/shop  # what agents noted about a project
+               cerver memory share skills       # your personal skills
+               cerver memory                    # what is shared, and is it in step
   addons     Safety add-ons for this whole computer (filtering DNS).
                cerver addons                    # what's on here
                sudo cerver addons set kids      # off | malware | adult | kids
@@ -252,6 +258,8 @@ func main() {
 		err = cmd.Forward(args)
 	case "net":
 		err = cmd.Net(args)
+	case "memory":
+		err = cmd.Memory(args)
 	case "prefs":
 		err = cmd.Prefs(args)
 	case "phone":

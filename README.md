@@ -69,6 +69,26 @@ its Cerver network on. Only that one file is served, only on this device's
 network address, so nothing outside your network can open it. It stops in 60
 minutes (`--minutes 10` to change), or with Ctrl-C.
 
+## The same memory on every computer
+
+Computers give power; memory belongs to your work. `cerver memory` keeps the
+notes agents write about a project, and your personal skills, the same on all
+your computers, so any of them can take the job.
+
+```
+cerver memory install            # on each computer, once
+cerver memory share ~/Code/shop  # the notes of one project
+cerver memory share skills
+cerver memory                    # what is shared, and is it in step
+```
+
+The memory lives on your network's main computer (`cerver net`). The others
+read and write it there every 15 seconds, directly over your private network.
+Cerver's cloud keeps no copy. Only computers signed in to your account get an
+answer. When two computers changed the same note, the newer one wins; every
+replaced or removed file stays in `~/.cerver/memory/history`. Files that look
+like keys (`.env`, `.pem`, `.key`) and files over 5 MB are left out.
+
 ## Billing modes
 
 | CLI | `subscription` (default for claude/codex) | `api` (default for grok) |
