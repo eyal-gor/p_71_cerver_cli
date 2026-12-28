@@ -30,6 +30,7 @@ import (
 //	cerver memory                       # what is shared, and where it lives
 //	cerver memory install               # keep this computer's memory in step, also after restarts
 //	cerver memory share ~/Code/shop     # share the notes agents keep about a project
+//	cerver memory share projects        # the notes of all projects, new ones too
 //	cerver memory share skills          # share your personal skills
 //	cerver memory unshare <the same>    # stop; every computer keeps its copy
 //
@@ -88,13 +89,24 @@ func localShares() []string {
 	return s
 }
 
+// newProjects are the projects here with notes that nobody shared yet, when
+// all projects are shared.
+func newProjects(shares []string) []string {
+	if !slices.Contains(shares, memsync.Projects) {
+		return nil
+	}
+	return slices.DeleteFunc(memsync.FindNotes(home()), func(p string) bool { return slices.Contains(shares, p) })
+}
+
 var sharesMu sync.Mutex
 
 func setLocalShare(name string, on bool) error {
 	sharesMu.Lock()
 	defer sharesMu.Unlock()
-	if _, err := memsync.ShareDir(home(), name); err != nil {
-		return err
+	if name != memsync.Projects {
+		if _, err := memsync.ShareDir(home(), name); err != nil {
+			return err
+		}
 	}
 	s := slices.DeleteFunc(localShares(), func(x string) bool { return x == name })
 	if on {
@@ -270,6 +282,12 @@ func memoryRun() error {
 				go server.Serve(ln)
 				say("the shared memory lives here (%s)", addr)
 			}
+			for _, p := range newProjects(localShares()) {
+				if err := setLocalShare(p, true); err != nil {
+					return err
+				}
+				say("%s: shared now", memsync.Say(p))
+			}
 			return nil
 		}
 		closeServer()
@@ -277,6 +295,12 @@ func memoryRun() error {
 		shares, err := far.Shares()
 		if err != nil {
 			return fmt.Errorf("can't reach %s: %w", where.MainName, err)
+		}
+		for _, p := range newProjects(shares) {
+			if err := far.Share(p, true); err != nil {
+				return err
+			}
+			shares = append(shares, p)
 		}
 		if err := writeJSON(memoryDir("shares.json"), shares); err != nil {
 			return err
@@ -289,6 +313,9 @@ func memoryRun() error {
 		}
 		var problems []error
 		for _, name := range shares {
+			if name == memsync.Projects {
+				continue
+			}
 			s, err := store(name)
 			if err != nil {
 				problems = append(problems, err)
@@ -370,9 +397,15 @@ func memoryStatus() error {
 	}
 	shares := localShares()
 	if len(shares) == 0 {
-		fmt.Println("Nothing is shared yet. Try: cerver memory share <project folder>, or: cerver memory share skills")
+		fmt.Println("Nothing is shared yet. Try: cerver memory share projects, and: cerver memory share skills")
+	}
+	if slices.Contains(shares, memsync.Projects) {
+		fmt.Println("All projects are shared, new ones too.")
 	}
 	for _, name := range shares {
+		if name == memsync.Projects {
+			continue
+		}
 		s, err := memsync.Open(home(), name)
 		if err != nil {
 			return err
@@ -402,10 +435,10 @@ func memoryStatus() error {
 
 func memoryShare(args []string, on bool) error {
 	if len(args) != 1 {
-		return fmt.Errorf("usage: cerver memory share <project folder>, or: cerver memory share skills")
+		return fmt.Errorf("usage: cerver memory share projects | skills | <project folder>")
 	}
-	name := memsync.Skills
-	if args[0] != memsync.Skills {
+	name := args[0]
+	if name != memsync.Skills && name != memsync.Projects {
 		i, err := os.Stat(args[0])
 		if err != nil || !i.IsDir() {
 			return fmt.Errorf("%s is not a folder", args[0])
@@ -427,10 +460,24 @@ func memoryShare(args []string, on bool) error {
 	if w.Here {
 		err = setLocalShare(name, on)
 	} else {
-		err = memsync.NewRemote(w.MainIP, token).Share(name, on)
+		far := memsync.NewRemote(w.MainIP, token)
+		if !on && name != memsync.Projects && name != memsync.Skills {
+			if s, e := far.Shares(); e == nil && slices.Contains(s, memsync.Projects) {
+				return fmt.Errorf("all projects are shared. To choose one by one, first: cerver memory unshare projects")
+			}
+		}
+		err = far.Share(name, on)
 	}
 	if err != nil {
 		return err
+	}
+	if name == memsync.Projects {
+		if on {
+			fmt.Println("The notes of all your projects are now the same on every computer that runs cerver memory, new projects too.")
+		} else {
+			fmt.Println("New projects are no longer shared by themselves. The ones shared now stay shared.")
+		}
+		return nil
 	}
 	if on {
 		fmt.Printf("%s: now the same on every computer that runs cerver memory.\n", memsync.Say(name))
@@ -438,6 +485,31 @@ func memoryShare(args []string, on bool) error {
 		fmt.Printf("%s: no longer shared. Every computer keeps its copy.\n", memsync.Say(name))
 	}
 	return nil
+}
+
+// poolMemory is the memory's own part of `cerver pool`: computers give power,
+// memory is one for all of them.
+func poolMemory() {
+	fmt.Println()
+	fmt.Println("MEMORY  (one for all your machines: any of them can do the same work)")
+	var st memoryState
+	if _, err := os.Stat(memoryServiceFile()); err != nil || readJSON(memoryDir("state.json"), &st) != nil {
+		fmt.Println("  (not shared here — start it with `cerver memory install`)")
+		return
+	}
+	projects, skills := 0, "skills not shared"
+	for _, s := range localShares() {
+		if s == memsync.Skills {
+			skills = "your skills"
+		} else if s != memsync.Projects {
+			projects++
+		}
+	}
+	state := "in step"
+	if len(st.Problems) > 0 {
+		state = "not in step: " + st.Problems[0]
+	}
+	fmt.Printf("  Notes of %d projects and %s · lives on %s · %s\n", projects, skills, st.Main, state)
 }
 
 func memoryServiceFile() string {

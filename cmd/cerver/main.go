@@ -86,7 +86,7 @@ commands:
   memory     The same notes and skills on all your computers, so any of them can do
                the same work. They live on your main computer, never in the cloud.
                cerver memory install            # on each computer, once
-               cerver memory share ~/Code/shop  # what agents noted about a project
+               cerver memory share projects     # what agents noted about your projects
                cerver memory share skills       # your personal skills
                cerver memory                    # what is shared, and is it in step
   addons     Safety add-ons for this whole computer (filtering DNS).

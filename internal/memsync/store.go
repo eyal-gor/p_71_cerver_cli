@@ -13,6 +13,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -22,6 +23,7 @@ import (
 // A share is "skills", or "notes:<folder under the home folder>".
 const (
 	Skills      = "skills"
+	Projects    = "projects" // every project that has notes, on any of the computers
 	notesPrefix = "notes:"
 	MaxFile     = 5 << 20
 	Index       = "MEMORY.md" // one line for each note; two computers may both add lines
@@ -42,6 +44,50 @@ func NotesShare(home, folder string) (string, error) {
 	return notesPrefix + filepath.ToSlash(rel), nil
 }
 
+// Folders macOS guards: only looking inside them makes it ask the person.
+var guarded = []string{"Desktop", "Documents", "Downloads", "Library", "Movies", "Music", "Pictures", "Public", "Applications"}
+
+// FindNotes lists the projects on this computer that have notes: the home
+// folder, and folders one or two levels under it.
+func FindNotes(home string) []string {
+	var out []string
+	taken := map[string]bool{}
+	look := func(folder string) {
+		share, err := NotesShare(home, folder)
+		if err != nil {
+			return
+		}
+		dir, err := ShareDir(home, share)
+		if err != nil || taken[dir] {
+			return
+		}
+		if notes, _ := filepath.Glob(filepath.Join(dir, "*.md")); len(notes) > 0 {
+			taken[dir] = true
+			out = append(out, share)
+		}
+	}
+	under := func(dir string) (found []string) {
+		list, _ := os.ReadDir(dir)
+		for _, d := range list {
+			if d.IsDir() && !strings.HasPrefix(d.Name(), ".") {
+				found = append(found, filepath.Join(dir, d.Name()))
+			}
+		}
+		return
+	}
+	look(home)
+	for _, top := range under(home) {
+		if slices.Contains(guarded, filepath.Base(top)) {
+			continue
+		}
+		look(top)
+		for _, p := range under(top) {
+			look(p)
+		}
+	}
+	return out
+}
+
 // ShareDir is where this computer keeps a share. Claude Code names a project's
 // folder after its full path, so each computer works out its own.
 func ShareDir(home, share string) (string, error) {
@@ -60,6 +106,9 @@ func ShareDir(home, share string) (string, error) {
 func Say(share string) string {
 	if share == Skills {
 		return "Skills"
+	}
+	if share == notesPrefix+"." {
+		return "Notes of your home folder"
 	}
 	return "Notes of ~/" + strings.TrimPrefix(share, notesPrefix)
 }

@@ -77,7 +77,7 @@ your computers, so any of them can take the job.
 
 ```
 cerver memory install            # on each computer, once
-cerver memory share ~/Code/shop  # the notes of one project
+cerver memory share projects     # the notes of all projects (or one: ~/Code/shop)
 cerver memory share skills
 cerver memory                    # what is shared, and is it in step
 ```

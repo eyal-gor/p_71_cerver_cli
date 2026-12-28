@@ -194,6 +194,10 @@ func poolStatus(ctx context.Context, gw *gateway.Client, poolID, state string, j
 		}
 	}
 
+	if poolID == "" && state == "" {
+		poolMemory()
+	}
+
 	if p.Manage.Say != "" {
 		fmt.Println()
 		fmt.Println(p.Manage.Say)
