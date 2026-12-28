@@ -6051,7 +6051,6 @@ struct RelayJob: Decodable, Identifiable {
 	let seconds: Double?
 	let error: String?
 	var title: String? = nil // what it was for, in plain words (relays from Dec 2026)
-	var kind: String? = nil // "AI step" or "command"; empty for an agent's own turn
 	var isCommand: Bool { cli == "shell" }
 	/// Never a raw command: an older relay sends no title, so say only what kind of job it was.
 	var plainTitle: String {
@@ -6059,7 +6058,19 @@ struct RelayJob: Decodable, Identifiable {
 		if isCommand { return (task ?? "").contains("_PROMPT_B64") ? "AI step" : "Ran a command" }
 		return (task ?? "").isEmpty ? "No text" : task!
 	}
-	var plainKind: String? { isCommand ? ((kind ?? "").isEmpty ? "command" : kind) : cli.flatMap { $0.isEmpty ? nil : ["claude": "Claude", "codex": "Codex", "grok": "Grok"][$0] ?? $0 } }
+	/// A workflow's name is "Company · System": the first part is the project, the rest the job.
+	private var named: (project: String, job: String)? {
+		guard isCommand, let r = plainTitle.range(of: " · ") else { return nil }
+		let p = String(plainTitle[..<r.lowerBound]), j = String(plainTitle[r.upperBound...])
+		return p.isEmpty || j.isEmpty ? nil : (p, j)
+	}
+	var jobName: String { named?.job ?? plainTitle }
+	/// Empty when the job names no project. "recovered" is where chats without one are kept.
+	var projectName: String {
+		if let n = named { return n.project }
+		guard let p = project, !p.isEmpty, p != "recovered" else { return "" }
+		return p.prefix(1).uppercased() + p.dropFirst()
+	}
 }
 struct RelayJobs: Decodable {
 	struct Today: Decodable { let jobs: Int; let done: Int; let failed: Int; let seconds: Int }
@@ -6153,9 +6164,9 @@ struct AgentsPage: View {
 		if s < 60 { return "just now" }
 		if s < 3600 { return "\(s / 60) min ago" }
 		if s < 86400 { return "\(s / 3600) h ago" }
-		return Date(timeIntervalSince1970: t).formatted(date: .abbreviated, time: .shortened)
+		return Date(timeIntervalSince1970: t).formatted(.dateTime.day().month(.abbreviated))
 	}
-	func dur(_ s: Double) -> String { s < 60 ? "\(Int(s)) s" : (s < 3600 ? "\(Int(s / 60)) min" : String(format: "%.1f h", s / 3600)) }
+	func dur(_ s: Double) -> String { s < 1 ? "<1 s" : s < 60 ? "\(Int(s)) s" : (s < 3600 ? "\(Int(s / 60)) min" : String(format: "%.1f h", s / 3600)) }
 	func clean(_ s: String) -> String { s.replacingOccurrences(of: "\u{1b}\\[[0-9;]*m", with: "", options: .regularExpression) }
 
 	var body: some View {
@@ -6197,14 +6208,14 @@ struct AgentsPage: View {
 
 				if !j.running.isEmpty {
 					Text("Working now").font(.system(size: 15, weight: .semibold)).padding(.top, 6)
-					Card { ForEach(j.running) { job in jobRow(job); if job.id != j.running.last?.id { Divider().padding(.leading, 16) } } }
+					jobTable(j.running)
 				}
 
 				Text("Recent jobs").font(.system(size: 15, weight: .semibold)).padding(.top, 6)
 				if j.jobs.isEmpty {
 					Card { Row(label: "No jobs yet", note: "Send one: Ask Cerver, or `cerver run --on this-mac \"…\"` from another computer.") { EmptyView() } }
 				} else {
-					Card { ForEach(j.jobs) { job in jobRow(job); if job.id != j.jobs.last?.id { Divider().padding(.leading, 16) } } }
+					jobTable(j.jobs)
 				}
 			} else if w.up == true {
 				Text("This relay doesn't keep a job list yet: update it (Updates).").font(.callout).foregroundStyle(.secondary)
@@ -6239,26 +6250,54 @@ struct AgentsPage: View {
 		.background(RoundedRectangle(cornerRadius: 12).fill(Color(nsColor: .controlBackgroundColor)))
 	}
 
-	/// One plain line per job. Click it to see what actually ran.
+	func jobTable(_ jobs: [RelayJob]) -> some View {
+		Card {
+			columns(Text("Job"), Text("Project"), Text("When"), Text("Took"))
+				.font(.system(size: 12)).foregroundStyle(.secondary)
+				.padding(.horizontal, 16).padding(.vertical, 8)
+			ForEach(jobs) { j in Divider(); jobRow(j) }
+		}
+	}
+
+	/// The same widths for the headings and every row, so the columns line up.
+	func columns<A: View>(_ job: A, _ project: Text, _ when: Text, _ took: Text) -> some View {
+		HStack(alignment: .firstTextBaseline, spacing: 12) {
+			job.frame(maxWidth: .infinity, alignment: .leading)
+			project.frame(width: 118, alignment: .leading)
+			when.frame(width: 82, alignment: .leading)
+			took.frame(width: 44, alignment: .trailing)
+		}
+		.lineLimit(1)
+	}
+
+	/// One line per job. Click it to see what actually ran.
 	func jobRow(_ j: RelayJob) -> some View {
-		HStack(alignment: .firstTextBaseline, spacing: 10) {
-			Image(systemName: j.status == "running" ? "circle.dotted" : (j.status == "done" ? "checkmark.circle.fill" : "xmark.circle.fill"))
-				.foregroundStyle(j.status == "running" ? .blue : (j.status == "done" ? .green : .red))
-			VStack(alignment: .leading, spacing: 2) {
-				Text(j.plainTitle).lineLimit(1)
-				Text([ago(j.at), j.plainKind, j.from.flatMap { $0.isEmpty ? nil : "from " + $0 }, j.project.flatMap { $0.isEmpty ? nil : $0 }, j.error].compactMap { $0 }.joined(separator: " · "))
-					.font(.system(size: 11.5)).foregroundStyle(.secondary).lineLimit(1)
-				if openJob == j.id, let t = j.task, !t.isEmpty {
-					Text(t).font(.system(size: 11, design: .monospaced)).foregroundStyle(.secondary).textSelection(.enabled).padding(.top, 4)
+		let open = openJob == j.id
+		let who = j.from.flatMap { $0.isEmpty || $0 == "you" ? nil : "From " + $0 }
+		return VStack(alignment: .leading, spacing: 6) {
+			columns(HStack(alignment: .firstTextBaseline, spacing: 8) {
+				Image(systemName: j.status == "running" ? "circle.dotted" : (j.status == "done" ? "checkmark.circle.fill" : "xmark.circle.fill"))
+					.foregroundStyle(j.status == "running" ? .blue : (j.status == "done" ? .green : .red))
+					.accessibilityLabel(j.status == "running" ? "Working" : (j.status == "done" ? "Done" : "Failed"))
+				Text(j.jobName).truncationMode(.tail)
+			},
+			Text(j.projectName.isEmpty ? "–" : j.projectName).foregroundColor(j.projectName.isEmpty ? .secondary : .primary),
+			Text(ago(j.at)).foregroundColor(.secondary),
+			Text(j.status == "running" ? dur(Date().timeIntervalSince1970 - j.at) : (j.seconds.map(dur) ?? "")).foregroundColor(.secondary))
+				.monospacedDigit()
+			if let e = j.error, !e.isEmpty { Text(e).font(.system(size: 12)).foregroundStyle(.red).lineLimit(open ? nil : 1).padding(.leading, 24) }
+			if open {
+				if let w = who { Text(w).font(.system(size: 12)).foregroundStyle(.secondary).padding(.leading, 24) }
+				if let t = j.task, !t.isEmpty {
+					Text(t).font(.system(size: 11, design: .monospaced)).foregroundStyle(.secondary).textSelection(.enabled).padding(.leading, 24)
 				}
 			}
-			Spacer()
-			Text(j.status == "running" ? dur(Date().timeIntervalSince1970 - j.at) : (j.seconds.map(dur) ?? "")).font(.system(size: 12)).foregroundStyle(.secondary)
 		}
-		.padding(.horizontal, 16).padding(.vertical, 10)
+		.frame(maxWidth: .infinity, alignment: .leading)
+		.padding(.horizontal, 16).padding(.vertical, 9)
 		.contentShape(Rectangle())
-		.onTapGesture { openJob = openJob == j.id ? nil : j.id }
-		.help(openJob == j.id ? "Click to hide what ran" : "Click to see what ran")
+		.onTapGesture { openJob = open ? nil : j.id }
+		.help(j.jobName + "\n" + Date(timeIntervalSince1970: j.at).formatted(date: .abbreviated, time: .shortened) + "\n" + (open ? "Click to hide what ran" : "Click to see what ran"))
 	}
 }
 

@@ -270,17 +270,18 @@ struct ActivityPanel: View {
 
 			if !a.recent.isEmpty {
 				VStack(alignment: .leading, spacing: 9) {
-					HStack {
-						Text("Just finished").foregroundStyle(.secondary)
-						Spacer()
-						Button("All jobs") { show(.agents) }.buttonStyle(.plain).foregroundStyle(.secondary)
-					}
-					.font(.system(size: 12))
+					finished(Text("Just finished"), Text("Project"), Button("All jobs") { show(.agents) }.buttonStyle(.plain))
+						.font(.system(size: 12)).foregroundStyle(.secondary)
 					ForEach(a.recent.prefix(3)) { r in
-						line(r.key, r.job.plainTitle, jobs: []) {
-							Text(r.job.status == "failed" ? "Failed" : ago(r.ended)).foregroundStyle(r.job.status == "failed" ? Color.red : Color.secondary)
-						}
-						.help("On \(r.place)")
+						finished(
+							HStack(spacing: 9) {
+								RoundedRectangle(cornerRadius: 2).fill(Color(nsColor: a.color(r.key))).frame(width: 9, height: 9)
+								Text(r.job.jobName)
+							},
+							Text(r.job.projectName.isEmpty ? "–" : r.job.projectName).foregroundColor(.secondary),
+							Text(r.job.status == "failed" ? "Failed" : ago(r.ended)).font(.system(size: 12).monospacedDigit())
+								.foregroundColor(r.job.status == "failed" ? .red : .secondary))
+						.help("\(r.job.plainTitle)\nOn \(r.place)")
 					}
 				}
 			}
@@ -332,6 +333,16 @@ struct ActivityPanel: View {
 				}
 			}
 		}
+	}
+
+	/// A row of the finished jobs: the headings and the jobs share the same widths.
+	func finished<A: View, B: View>(_ job: A, _ project: Text, _ when: B) -> some View {
+		HStack(spacing: 10) {
+			job.frame(maxWidth: .infinity, alignment: .leading)
+			project.frame(width: 84, alignment: .leading)
+			when.frame(width: 72, alignment: .trailing)
+		}
+		.lineLimit(1)
 	}
 
 	/// A colored square, a name and a fact; under it, what runs there now.
