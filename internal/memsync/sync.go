@@ -23,6 +23,7 @@ type Base struct {
 
 type Result struct {
 	Took, Gave, Joined, Removed int
+	Came                        []string // files that changed here
 	Problems                    []string
 }
 
@@ -96,6 +97,7 @@ func Sync(s *Store, h Home, base *Base) (Result, error) {
 			}
 			agree(p, t.Sha, text)
 			r.Took++
+			r.Came = append(r.Came, p)
 		}
 		give := func() {
 			text, err := s.Read(p)
@@ -159,6 +161,7 @@ func Sync(s *Store, h Home, base *Base) (Result, error) {
 			}
 			agree(p, f.Sha, text)
 			r.Joined++
+			r.Came = append(r.Came, p)
 		case l.Time > t.Time:
 			give() // the home keeps its old one in the history
 		default:

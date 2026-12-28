@@ -89,6 +89,19 @@ answer. When two computers changed the same note, the newer one wins; every
 replaced or removed file stays in `~/.cerver/memory/history`. Files that look
 like keys (`.env`, `.pem`, `.key`) and files over 5 MB are left out.
 
+### A rented computer gets it too, for one job
+
+```
+cerver run --on provider_e2b --memory ~/Code/shop "…"
+```
+
+The agent there starts with the notes of that one project. What it learns comes
+home while it works, and the notes are removed at the end (a computer this run
+started is turned off). The notes travel sealed: only that computer can open
+them, and it gets no pass to your other memory. While the job runs they are on
+a rented computer, so carry only what you accept there. It may add and correct
+notes, never remove them. Claude only, for now.
+
 ## Billing modes
 
 | CLI | `subscription` (default for claude/codex) | `api` (default for grok) |

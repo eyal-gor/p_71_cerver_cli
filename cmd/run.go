@@ -12,6 +12,7 @@ import (
 
 	"github.com/eyal-gor/p_71_cerver_cli/internal/gateway"
 	"github.com/eyal-gor/p_71_cerver_cli/internal/infisical"
+	"github.com/eyal-gor/p_71_cerver_cli/internal/memsync"
 	"github.com/eyal-gor/p_71_cerver_cli/internal/output"
 )
 
@@ -24,7 +25,7 @@ import (
 // its same transcript, compute, and CLI — those are owned by the
 // session, not by this invocation — so --cli / --on / --model are
 // rejected when paired with --resume.
-func Run(args []string) error {
+func Run(args []string) (result error) {
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
 	cli := fs.String("cli", "", "CLI to run: claude | codex | grok | freehand (default: your first ready tool, see cerver prefs)")
 	asJSON := fs.Bool("json", false, "Print {session_id, cli, seconds, reply} as JSON (for the Mac app)")
@@ -47,6 +48,7 @@ func Run(args []string) error {
 	// CLI starts so codex/claude can actually read your code. No
 	// effect on local-relay computes (they already have your files).
 	repoSpec := fs.String("repo", "", "GitHub repo to clone in the sandbox before running. Accepts owner/name, owner/name@ref, or a full git URL. Useful when --on is a shared sandbox (provider_vercel / provider_e2b) that boots with an empty workspace.")
+	memory := fs.String("memory", "", "Project folder whose notes a rented computer gets for this job (with --on). What the agent learns comes back; the notes are removed after.")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -64,7 +66,7 @@ func Run(args []string) error {
 	fs.Visit(func(f *flag.Flag) { passedFlags[f.Name] = true })
 
 	if *resume != "" {
-		for _, name := range []string{"cli", "on", "model", "repo", "agent"} {
+		for _, name := range []string{"cli", "on", "model", "repo", "agent", "memory"} {
 			if passedFlags[name] {
 				return fmt.Errorf("--%s can't be combined with --resume (the existing session owns its %s — switch is a future feature)", name, name)
 			}
@@ -76,6 +78,16 @@ func Run(args []string) error {
 	repoURL, repoRef, err := parseRepoSpec(*repoSpec)
 	if err != nil {
 		return err
+	}
+
+	var notes *memsync.Store
+	if *memory != "" {
+		if *cli == "" {
+			*cli = "claude"
+		}
+		if notes, err = memoryFor(*memory, *on, *cli); err != nil {
+			return err
+		}
 	}
 
 	// Pick computer, tool and model from your priorities (unless all fixed
@@ -147,6 +159,12 @@ func Run(args []string) error {
 	var sessionID string
 	var chosen runChoice
 	cursor := 0
+	var before []gateway.Compute
+	if notes != nil {
+		if before, err = gw.ListComputes(ctx); err != nil {
+			return err
+		}
+	}
 	if *resume != "" {
 		// Resume path — no session create, no compute pick. POST input
 		// to the existing session; the gateway uses native CLI resume
@@ -245,6 +263,18 @@ func Run(args []string) error {
 			}
 			break
 		}
+	}
+
+	if notes != nil {
+		job, err := carryMemory(ctx, gw, sessionID, notes, before, sayErr)
+		if err != nil {
+			return err
+		}
+		defer func() {
+			if err := job.finish(); err != nil {
+				result = errors.Join(result, err)
+			}
+		}()
 	}
 
 	if err := gw.SendInput(ctx, sessionID, prompt); err != nil {
